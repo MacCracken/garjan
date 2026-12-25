@@ -4,6 +4,23 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/dsp.cyr"
 
+# Loads a DC blocker whose document has `r` as that member.
+fn blocker_with(r) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"x_prev\":1.5,\"y_prev\":2.5,\"r\":");
+    str_builder_add_cstr(sb, r);
+    str_builder_add_cstr(sb, "}");
+    return garjan_dcblocker_from_json_str(str_data(str_builder_build(sb)));
+}
+
+# Builds a DC blocker for sample rate `sr`, writes it and loads it. Returns what the load does.
+fn blocker_round_trip(sr) {
+    var sb = str_builder_new();
+    var e = garjan_dcblocker_to_json(garjan_dcblocker_new(sr), sb);
+    if (garjan_is_err(e) == 1) { return e; }
+    return garjan_dcblocker_from_json_str(str_data(str_builder_build(sb)));
+}
+
 # Runs the parity tests for src/dsp.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -45,7 +62,23 @@ fn main() {
     var j2 = str_data(str_builder_build(sb2));
     assert(memeq(j, j2, strlen(j)) == 1, "GarjanDcBlocker json roundtrip idempotent");
 
-    # --- 2.6.2: writes lib/vec.cyr's header directly, so pin that layout at every bump ---
+    test_group("garjan_dcblocker_to_json and garjan_dcblocker_from_json_str");
+    var gsb = str_builder_new();
+    assert_eq(garjan_dcblocker_to_json(d, gsb), GARJAN_OK, "a DC blocker writes");
+    assert(memeq(str_data(str_builder_build(gsb)), j, strlen(j) + 1) == 1, "the derived writer's bytes");
+    var gd = blocker_with("0.95");
+    assert_eq(GarjanDcBlocker_x_prev(gd), garjan_frac(3, 2), "x_prev is read");
+    assert_eq(GarjanDcBlocker_y_prev(gd), garjan_frac(5, 2), "y_prev is read");
+    assert_eq(GarjanDcBlocker_r(gd), garjan_frac(95, 100), "r is read");
+    assert_eq(GarjanDcBlocker_r(blocker_with("0.9")), garjan_frac(9, 10), "the least r loads");
+    assert_eq(GarjanDcBlocker_r(blocker_with("0.9999")), garjan_frac(9999, 10000), "and the greatest");
+    assert_eq(blocker_with("0.8999999999999999"), GARJAN_ERR_INVALID_PARAMETER, "an r below 0.9 is refused");
+    assert_eq(blocker_with("0.9999000000000001"), GARJAN_ERR_INVALID_PARAMETER, "and one above 0.9999");
+    # 1 Hz is the lowest sample rate and 768 kHz the highest: the two ends of what is built.
+    assert(garjan_is_err(blocker_round_trip(F64_ONE)) == 0, "the blocker of 1 Hz loads");
+    assert(garjan_is_err(blocker_round_trip(f64_from(768000))) == 0, "and the one of 768 kHz");
+
+    # --- one buffer of exactly the size asked for, and an ordinary vec from then on ---
     test_group("garjan_vec_zeros");
     var vz0 = garjan_vec_zeros(0);
     assert_eq(vec_len(vz0), 0, "zero length");
@@ -65,11 +98,39 @@ fn main() {
     var vz_small = garjan_vec_zeros(4);
     assert_eq(vec_len(vz_small), 4, "below the default capacity");
     assert_eq(vec_get(vz_small, 3), 0, "below the default capacity is zeroed");
+    vec_push(vz0, 8);
+    assert_eq(vec_get(vz0, 0), 8, "a vec of no zeros grows too");
+    var vz_arena = arena_allocator(4096);           # an arena's reset leaves the old bytes
+    memset(alloc_via(vz_arena, 1024), 0xFF, 1024);
+    reset_via(vz_arena);
+    assert_eq(alloc_push(vz_arena), 0, "the scope opens");
+    var vz_again = garjan_vec_zeros(8);
+    alloc_pop();
+    var vz_bits = 0;
+    var vz_k = 0;
+    while (vz_k < 8) { vz_bits = vz_bits | vec_get(vz_again, vz_k); vz_k = vz_k + 1; }
+    assert_eq(vz_bits, 0, "zeroed whatever the memory held");
 
     # --- 2.6.3: bounds the audit found missing ---
     test_group("garjan_vec_zeros refuses impossible lengths");
     assert(garjan_is_err(garjan_vec_zeros(0 - 1)) == 1, "negative length refused");
     assert(garjan_is_err(garjan_vec_zeros(2305843009213693953)) == 1, "a length whose byte size wraps is refused");
+
+    test_group("garjan_map_naad_error");
+    assert_eq(garjan_map_naad_error(NAAD_ERR_ALLOCATION), GARJAN_ERR_ALLOCATION, "a refused allocation stays one");
+    assert_eq(garjan_map_naad_error(NAAD_ERR_INVALID_FREQUENCY), GARJAN_ERR_SYNTHESIS_FAILED, "any other is a failure");
+    assert_eq(garjan_map_naad_error(NAAD_ERR_NONE), GARJAN_OK, "and none is none");
+
+    test_group("a state array with a number that is no i64 integer is refused");
+    var ni = bayan_json_v_arr_new();
+    assert_eq(garjan_state_bad_number(ni), 0, "an empty array has none");
+    bayan_json_v_arr_push(ni, bayan_json_v_int_new(0 - 5));
+    bayan_json_v_arr_push(ni, bayan_json_v_str_new(str_from("a")));
+    assert_eq(garjan_state_bad_number(ni), 0, "nor has an integer and a string");
+    bayan_json_v_arr_push(ni, bayan_json_v_float_new(F64_ONE));
+    assert_eq(garjan_state_bad_number(ni), 1, "a float after them");
+    assert_eq(garjan_state_bad_number(bayan_json_v_parse(str_from("[1,18446744073709551615]"))), 1, "2^64 - 1");
+
     test_group("garjan_emit_with_dsp refuses an empty document");
     var ed_sb = str_builder_new();
     assert_eq(garjan_emit_with_dsp(ed_sb, str_builder_new(), bayan_json_v_obj_new()), GARJAN_ERR_INVALID_PARAMETER,
@@ -79,4 +140,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

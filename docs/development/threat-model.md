@@ -28,7 +28,9 @@ garjan does NOT trust:
   until 2.5.3, below). It no longer relies on
   a downstream naad component happening to reject bad input. Since 2.6.3 it also
   refuses any state the public API cannot produce
-  ([ADR-0010](../adr/0010-a-document-restores-only-states-the-api-can-produce.md))
+  ([ADR-0010](../adr/0010-a-document-restores-only-states-the-api-can-produce.md)), and
+  since 2.9.0 any number that is no i64 integer where an integer belongs. All of this is
+  garjan's own loaders; the derived readers check nothing, see below
 - **visualization field sizes** — since 2.7.0, a particle count or wind grid is refused
   when negative or past `GARJAN_MAX_FIELD_POINTS` (2^20 points), and `nx * nz` is tested
   without forming a product that could wrap
@@ -36,8 +38,8 @@ garjan does NOT trust:
 
 ## Attack surface: deserialization
 
-`*_from_json_str` is the only entry point taking fully attacker-controlled
-input. Three defects were found and fixed here in 2.0.2 (see
+garjan's 37 `*_from_json_str` loaders are the only entry points meant for fully
+attacker-controlled input. Three defects were found and fixed here in 2.0.2 (see
 [the audit](../audit/2026-08-30-audit.md)):
 
 - `*_from_json_str` discarded `*_build_naad`'s error code at 20 of 21 sites, so
@@ -103,17 +105,38 @@ only states the public API can produce. Two gaps remain, and the ADR names them.
 Configuration copies are trusted beyond finiteness, and a missing field loads as 0.
 
 Strictness about duplicate keys and leading zeros comes from bayan 1.11, garjan's pin.
-A consumer on an older toolchain, such as dhvani on cyrius 6.6.10, loads those
-documents. Both copies of a duplicate key are still checked, so nothing bypasses the
-rule.
+Both copies of a duplicate key are checked too, so nothing bypasses the rule.
+
+Integers past i64 were bayan 1.11's to refuse as well, until bayan 1.11.2 began to read
+them. The derived reader wraps such an integer, so an enum id of 2^64 loads as id 0. That is
+what garjan's loaders did through 2.6.2. 2.6.3 refused such a document because it refused
+all that the tree parser refused, and 2.9.0, the first on a bayan that reads it, refuses the
+number itself. The lesson is the one above: a check that lives in a dependency is only as
+good as the pin.
+
+**The derived readers are outside this boundary.** `#derive(Serialize)` gives a struct a
+`T_from_json_str` under its own name, and those of eleven public structs can be called:
+`Rng`, `GarjanDcBlocker`, `MaterialProperties`, `MaterialModeConfig`, `ModeSpec`,
+`VoiceSlot`, the three builders, `PrecipitationParticle` and `FireEmitter`. They check no
+value, and never did: a terrain of 2^64 loads as terrain 0 in 2.8.0 and in 2.9.0. Through
+2.8.0 all of them but `FireEmitter` had no other loader, so the rule above did not hold for
+them. Since 2.9.0 each has one of garjan's own, which `cyrius fuzz` drives with the rest.
+The derived ones stay, because removing them would break a caller that has them.
 
 ## Attack surface: resource exhaustion
 
-- **The arena never frees.** Nothing is reclaimed until `alloc_reset()`, which
-  invalidates every outstanding pointer. Long-running consumers should treat
-  synth construction as an epoch-scoped operation.
-- `process_block` allocates nothing, pinned by test. `whistle` was the last exception,
-  until 2.6.2.
+- **The global heap never frees.** Nothing is reclaimed until `alloc_reset()`, which
+  invalidates every outstanding pointer. A long-running consumer builds the synths of one
+  epoch in an arena of its own and resets that
+  ([integration guide](integration-guide.md)). `tests/allocation.tcyr` builds, renders,
+  saves and loads each kind of object 20 times that way and finds the global heap where
+  it was.
+- `process_block` allocates nothing, however long the block. `tests/allocation.tcyr` plays
+  all 21 synths, a short block and one of a second, where every allocation would be refused.
+  The last exceptions were `whistle`, until 2.6.2, and `impact`, until 2.9.0: a block
+  longer than the material's whole sound grew a buffer of its own. In a caller's arena that
+  was worse than growth, because the synth then wrote into memory the arena had given to
+  something else.
 - `*_synthesize` retains its output buffer and a small header, and nothing more.
 
 ## Failure modes
@@ -125,18 +148,18 @@ rule.
   ([ADR-0005](../adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)).
   **Invariant: `src/*.cyr` contains no raw `alloc(` outside `garjan_alloc`.**
 - **garjan's own code neither panics nor aborts.** Failures are returned as codes.
-  Rust's allocator aborted on OOM, and the port deliberately does not. **Its
-  dependencies can still end the process when memory runs out.** The 2.6.3 fault sweep
-  refused each allocation in turn on every path:
-  - the stdlib's `str_builder` and bayan's builder **exit** when an allocation is
-    refused, so a `*_to_json` that runs out of memory terminates the host;
-  - the `#derive` reader writes through a refused allocation and **faults**. naad's
-    constructors did too, until naad 2.3.4 made them return `NAAD_ERR_ALLOCATION`: since
-    2.7.0 every refused allocation in a synth constructor ends in
-    `GARJAN_ERR_ALLOCATION`, 650 of 650 in the constructor sweep.
-
-  The rest are listed for filing upstream in [`dependency-watch.md`](dependency-watch.md).
-  garjan checks every result those dependencies return.
+  Rust's allocator aborted on OOM, and the port deliberately does not.
+- **Running out of memory is a code since 2.9.0.** The 2.6.3 fault sweep
+  refused each allocation in turn and found that its dependencies could still end the
+  process: the stdlib's `str_builder` and bayan's builder exited, so a `*_to_json` took
+  the host with it, and the `#derive` reader and naad's constructors faulted. The faults
+  are fixed upstream, and garjan calls the forms that report a refusal instead of the ones
+  that exit ([`dependency-watch.md`](dependency-watch.md)). `tests/allocation.tcyr` is that
+  sweep, run by `cyrius test`: 26,895 refusals over 38 kinds of object, each one
+  `GARJAN_ERR_ALLOCATION`. **The derived codecs of the eleven structs above are the
+  exception.** A save through `Rng_to_json` still ends the process when its builder cannot
+  grow, and a load through `Rng_from_json_str` answers 0, which `garjan_is_err` takes for a
+  pointer. `rng_to_json` and `rng_from_json_str` report both.
 - garjan emits log events through sakshi but installs no sink; verbosity is a
   runtime setting (`sakshi_set_level`), not a build feature.
 

@@ -294,8 +294,8 @@ fn water_to_json(self, sb) {
     # in as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = WaterParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = WaterParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "sf", garjan_state_biquad(Water_shape_filter(self))));
@@ -312,7 +312,7 @@ fn water_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = WaterParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only
@@ -329,7 +329,9 @@ fn water_from_json_str(json) {
     Water_set_sample_position(self, WaterParams_sample_position(p));
     Water_set_drip_freq(self, WaterParams_drip_freq(p));
     # A document from 2.6.2 or earlier has no lfo_rate; derive it as those versions did.
-    if (garjan_json_has(json, "lfo_rate") == 1) {
+    var has_rate = garjan_json_has(json, "lfo_rate");
+    if (garjan_is_err(has_rate) == 1) { return has_rate; }
+    if (has_rate == 1) {
         Water_set_lfo_rate(self, WaterParams_lfo_rate(p));
     } else {
         Water_set_lfo_rate(self, water_lfo_rate(WaterParams_water_type(p), WaterParams_intensity(p)));

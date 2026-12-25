@@ -7,22 +7,23 @@
 
 | Release | Theme | Gate |
 |---|---|---|
-| 2.9.x | Performance that changes samples | A decision, then an ADR |
+| 2.10.x | Performance that changes samples | A decision, then an ADR |
 | 2.x.x | Watch items | Upstream, or a new consumer |
-| 3.0.0 | Allocator ownership | Breaking, if it happens |
+| 3.0.0 | Allocator ownership in the API | Breaking, if it happens |
 
 This sets an order, not a schedule. Every item waits on a decision or on something outside
 this repository, so a release ships when its gate opens, even ahead of a lower number.
 
 ---
 
-## 2.9.x — Performance that changes samples
+## 2.10.x — Performance that changes samples
 
-**Gate: a decision, then an ADR.** `insect` is the slowest synth at ~29x real-time, and
+**Gate: a decision, then an ADR.** `insect` is the slowest synth. It ran at
+~30x real-time on cyrius 6.7.18 and takes 53% fewer CPU cycles on 6.7.24, and
 measurement at 2.3.0 says most of what remains is irreducible: per 352,800 voice-calls,
 biquad 11.9 ms, `f64_sin` 10.6 ms and noise 7.1 ms. Going further means a recurrence
 oscillator in place of a `sin` per voice per sample, which is **not** bit-exact. The first
-question is whether ~29x is already enough for any consumer.
+question is whether `insect` is already fast enough for every consumer.
 
 `whistle` is the other candidate. It re-derives its filter every sample through
 `filter_svf_set_params`, which was 89 of its ~231 ns per sample at 2.6.3, as `rust-old`
@@ -38,31 +39,21 @@ buffer form saves is a few ns against 45 to 700 ns per sample.
 
 ## 2.x.x — Watch items
 
-- **dhvani moving its garjan pin.** dhvani pins garjan 2.6.3. The 2.7.0 bundle passes
-  dhvani's environment, bundle and integration suites under dhvani's own pins (cyrius
-  6.7.18, naad 2.3.3, hisab 3.4.1, goonj 2.3.1), so the move needs nothing else.
-- **New consumers.** kiran and joshua are expected, and soorat is the natural consumer of
-  the 2.7.0 field types once its port finishes. Each adds a pin to the oldest-consumer
-  check in [`dependency-watch.md`](dependency-watch.md). soorat may want a flat f32
-  particle buffer rather than a vec of particle pointers: add it then (ADR-0012).
-- **Upstream allocation defects U2 to U4.** The derive reader, the stdlib builder and
-  bayan, listed in [`dependency-watch.md`](dependency-watch.md). naad fixed U1 and U1b in
-  2.3.4, and garjan's constructor sweep went from 312 faults in 650 refusals to none. Re-run
-  the full sweep from [the 2.6.3 audit](../audit/2026-11-07-audit-3.md) as each of the
-  others is fixed.
-- **`vec_with_capacity` in the Cyrius stdlib.** `garjan_vec_zeros` writes `lib/vec.cyr`'s
-  header directly, as `naad_vec_zeros` does. When a capacity constructor lands, use it and
-  drop that coupling.
-- **`dist/garjan.deps` names only `bayan`.** The bundle also calls sakshi, which became a
-  stdlib leaf at 2.7.0. Every consumer so far includes sakshi itself, so nothing breaks,
-  but a new one that relies on the sidecar would miss it. Check what `cyrius distlib`
-  counts before the next consumer arrives.
+- **dhvani moving its garjan pin.** dhvani 2.11.3 pins garjan 2.8.0 on cyrius 6.7.18, and
+  2.9.0 needs 6.7.23 (hisab 3.6.0's floor). So dhvani takes 2.9.0 together with cyrius
+  6.7.24, naad 2.3.6, hisab 3.6.0 and goonj 2.4.0. Its suites pass on that set, see
+  [`state.md`](state.md#consumers), and nothing in its own source has to change.
+- **New consumers.** kiran's Rust tree names garjan 1.1, so its port will want the Cyrius
+  one, and joshua is expected. soorat's port is done (2.0.1) and does not use garjan's
+  field types yet. Each new one adds a pin to the oldest-consumer check in
+  [`dependency-watch.md`](dependency-watch.md). soorat may want a flat f32 particle buffer
+  rather than a vec of particle pointers: add it then (ADR-0012).
 - **ADR-0010's two gaps**, for a consumer that needs a stricter document:
   - **A missing field loads as 0.** The derive reader defaults it. To refuse it,
     `garjan_json_open` needs each synth's list of expected keys, or the reader needs to
-    report which fields it found. The three soorat loaders (ADR-0012) and the modal bank
-    and exciter loaders (ADR-0013) already refuse one, because they read every member
-    by hand.
+    report which fields it found. The three soorat loaders (ADR-0012), the modal bank and
+    exciter loaders (ADR-0013) and those of the ten small types already refuse one, because
+    they read every member by hand.
   - **Configuration copies are trusted beyond finiteness.** Water's `lfo_rate`, and the
     per-type tables a synth copies at construction, take any finite value from a
     document. Re-deriving them, as 2.6.3 did for bubble, precipitation and foliage, closes
@@ -79,21 +70,33 @@ buffer form saves is a few ns against 45 to 700 ns per sample.
 
 ## 3.0.0 — breaking, if it happens
 
-- **Allocator ownership.** The arena never frees, and `alloc_reset()` invalidates *every*
-  outstanding pointer, so it is only usable at a clean epoch boundary. A caller that
-  constructs and discards synths in a loop still grows memory. Fixing it properly means a
-  lifetime model in the public API.
+- **Allocator ownership in the API.** A caller can own a synth's memory today, without a
+  change here: it builds the synth inside `alloc_push(its_arena)` and resets the arena
+  when it is done ([integration guide](integration-guide.md)). That scope covers the whole
+  process and stops working once a thread has started. A program that builds and drops
+  synths beside running threads needs an allocator argument on every constructor and
+  loader, and a lifetime rule for what they return. No consumer does that yet.
+- **The derived codecs under the structs' own names.** `Rng_to_json`, `Rng_from_json_str`
+  and those of ten more structs end the process or answer 0 when memory runs out, and check
+  no value. garjan's own codecs replace them since 2.9.0
+  ([integration guide](integration-guide.md#persistence)), but they are public, so taking
+  them out of the bundle waits for a major version.
 
 ---
 
 ## Shipped
 
-2.0.0 through 2.8.0: the port, three audits and their repairs, hot-path optimization,
+2.0.0 through 2.9.0: the port, three audits and their repairs, hot-path optimization,
 parity completion, boundary validation, serde live-state parity, the fuzz harness, the
 moves to cyrius 6.7.18, at 2.7.0 the last Rust module (soorat's visualization data,
 ungated), the items that waited on dhvani's pins, the newest naad, hisab and goonj, and the
-rename of the DC blocker struct that collided with prani's in dhvani's closure, and at
-2.8.0 the standalone `ModalBank` and `Exciter` codecs, which close the port: every Rust
-module, public item and test now has a counterpart.
+rename of the DC blocker struct that collided with prani's in dhvani's closure, at 2.8.0
+the standalone `ModalBank` and `Exciter` codecs, which close the port: every Rust
+module, public item and test now has a counterpart, and at 2.9.0 the move to cyrius 6.7.24,
+a refused allocation as an error code from every function garjan writes, an impact that
+allocates nothing while it plays, codecs of garjan's own for the ten small types that had
+only derived ones, `vec_with_capacity` in place of writing a vec's header, and the two
+issues badal's bridge study filed (a NaN rain rate, and a thunder that ignored the
+temperature its flash was measured at).
 All 2.x maturity criteria are met, the last at 2.6.2, when dhvani's environment suite was
 run against the bundle. Per-release detail is in the [CHANGELOG](../../CHANGELOG.md).

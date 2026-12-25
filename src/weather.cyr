@@ -206,8 +206,8 @@ fn rain_to_json(self, sb) {
     # in as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = RainParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = RainParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "rf", garjan_state_biquad(Rain_rain_filter(self))));
@@ -222,7 +222,7 @@ fn rain_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = RainParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only
@@ -233,6 +233,10 @@ fn rain_from_json_str(json) {
     if (garjan_enum_invalid(RainParams_intensity(p), RAIN_INTENSITY_TORRENTIAL) == 1) {
         return GARJAN_ERR_INVALID_PARAMETER;
     }
+    # garjan_json_open cannot tell that this "intensity" is an id: other documents have an
+    # f64 of that name.
+    var ie = garjan_json_check_int(json, "intensity");
+    if (garjan_is_err(ie) == 1) { return ie; }
     var self = garjan_alloc(sizeof(Rain));
     if (garjan_is_err(self) == 1) { return self; }
     Rain_set_intensity(self, RainParams_intensity(p));
@@ -283,6 +287,7 @@ struct ThunderParams {
     dcb_x_prev: f64;
     dcb_y_prev: f64;
     dcb_r: f64;
+    speed_of_sound: f64;
 }
 
 # ---- Thunder: live synth = scalars + live rng/dc_blocker + naad component ptrs. ----
@@ -296,7 +301,12 @@ struct Thunder {
     crack_noise;
     rumble_noise;
     rumble_filter;
+    speed_of_sound;
 }
+
+# The speed of sound a new Thunder starts with: 343.0 m/s, rust-old's constant, which is
+# air at 19.3 degrees Celsius.
+var THUNDER_SPEED_OF_SOUND = 0x4075700000000000;
 
 # Build/refresh the naad components from sample_rate + distance_m. Shared by
 # thunder_new and thunder_from_json_str. Returns GARJAN_OK or a negative code.
@@ -318,7 +328,10 @@ fn thunder_build_naad(self) {
     return GARJAN_OK;
 }
 
-# Creates a new thunder synthesizer. Returns a pointer or a negative code.
+# Creates a new thunder synthesizer for a strike distance_m metres away (at least 10). The
+# distance sets the loudness, the filter, the decay and the wait before the first sound:
+# distance_m / 343, unless thunder_set_speed_of_sound changes the speed. Returns a pointer
+# or a negative code.
 #must_use
 fn thunder_new(distance_m, sample_rate) {
     var e = garjan_validate_sample_rate(sample_rate);
@@ -328,6 +341,7 @@ fn thunder_new(distance_m, sample_rate) {
     var self = garjan_alloc(sizeof(Thunder));
     if (garjan_is_err(self) == 1) { return self; }
     Thunder_set_distance_m(self, dist);
+    Thunder_set_speed_of_sound(self, THUNDER_SPEED_OF_SOUND);
     Thunder_set_sample_rate(self, sample_rate);
     Thunder_set_sample_position(self, 0);
     var ga_rng3 = rng_new(1337);
@@ -341,6 +355,20 @@ fn thunder_new(distance_m, sample_rate) {
     return self;
 }
 
+# Sets the speed of sound (m/s) that turns the distance into the wait before the first
+# sound; bridge_speed_of_sound gives it for a temperature. Nothing else of the synth
+# depends on it. Call it before the first block, because the wait counts from the first
+# sample: a later call moves a strike that is already under way. Returns GARJAN_OK, or
+# GARJAN_ERR_INVALID_PARAMETER, with the speed unchanged, for one that is not finite or not
+# above 0. No Rust counterpart (ADR-0016).
+#must_use
+fn thunder_set_speed_of_sound(self, speed_ms) {
+    if (garjan_is_finite(speed_ms) == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (f64_gt(speed_ms, 0) == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    Thunder_set_speed_of_sound(self, speed_ms);
+    return GARJAN_OK;
+}
+
 # Fills `output` (a vec of f64) with thunder audio (streaming). Ports
 # process_block_naad, then DC-blocks the whole buffer and advances position.
 fn thunder_process_block(self, output) {
@@ -352,8 +380,8 @@ fn thunder_process_block(self, output) {
     var distance_m = Thunder_distance_m(self);
     var sample_position = Thunder_sample_position(self);
 
-    # delay_samples = (distance_m / 343 * sample_rate) as usize
-    var delay_s = f64_div(distance_m, f64_from(343));
+    # delay_samples = (distance_m / speed_of_sound * sample_rate) as usize
+    var delay_s = f64_div(distance_m, Thunder_speed_of_sound(self));
     var delay_samples = f64_to(f64_mul(delay_s, sr));
     # amp = (100 / distance_m).min(1)
     var amp = f64_min(f64_div(f64_from(100), distance_m), F64_ONE);
@@ -442,12 +470,13 @@ fn thunder_to_json(self, sb) {
     ThunderParams_set_dcb_x_prev(p, GarjanDcBlocker_x_prev(dc));
     ThunderParams_set_dcb_y_prev(p, GarjanDcBlocker_y_prev(dc));
     ThunderParams_set_dcb_r(p, GarjanDcBlocker_r(dc));
+    ThunderParams_set_speed_of_sound(p, Thunder_speed_of_sound(self));
     # Scalars via the derive, then the naad components' LIVE state spliced
     # in as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = ThunderParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = ThunderParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "rf", garjan_state_biquad(Thunder_rumble_filter(self))));
@@ -463,7 +492,7 @@ fn thunder_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = ThunderParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only
@@ -476,6 +505,14 @@ fn thunder_from_json_str(json) {
     Thunder_set_distance_m(self, f64_max(ThunderParams_distance_m(p), f64_from(10)));
     Thunder_set_sample_rate(self, ThunderParams_sample_rate(p));
     Thunder_set_sample_position(self, ThunderParams_sample_position(p));
+    # A document from 2.8.0 or earlier has no speed_of_sound; those versions used 343.
+    Thunder_set_speed_of_sound(self, THUNDER_SPEED_OF_SOUND);
+    var has_speed = garjan_json_has(json, "speed_of_sound");
+    if (garjan_is_err(has_speed) == 1) { return has_speed; }
+    if (has_speed == 1) {
+        var se = thunder_set_speed_of_sound(self, ThunderParams_speed_of_sound(p));
+        if (garjan_is_err(se) == 1) { return se; }
+    }
 
     var rng = rng_new(0);
     if (garjan_is_err(rng) == 1) { return rng; }
@@ -648,8 +685,8 @@ fn wind_to_json(self, sb) {
     # in as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = WindParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = WindParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "sf", garjan_state_svf(Wind_shape_filter(self))));
@@ -665,7 +702,7 @@ fn wind_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = WindParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only

@@ -7,7 +7,7 @@ garjan's DSP calls six float functions. Only **one** of them is ganita's.
 | `f64_exp` | 14 | **cycc intrinsic** |
 | `f64_sin` | 17 | **cycc intrinsic** |
 | `f64_cos` | 2 | **cycc intrinsic** |
-| `f64_sqrt` | 1 | **cycc intrinsic** |
+| `f64_sqrt` | 2 | **cycc intrinsic** |
 | `f64_abs` | 1 | **cycc intrinsic** |
 | `f64_pow` | 2 | **ganita** (`f64_pow` → `ganita_f64_pow`) |
 
@@ -18,16 +18,16 @@ grep -l '^fn f64_sin(' lib/*.cyr     # no match
 grep -l '^fn f64_pow(' lib/*.cyr     # lib/ganita.cyr
 ```
 
-Of ganita's **188** functions, garjan calls exactly **one**.
+Of ganita's **445** functions, garjan calls exactly **one**.
 
 ## ganita is still a required dependency — for the deps, not for garjan
 
 Removing it breaks the build, but through the dependency bundles rather than
 garjan's own code:
 
-- **hisab** needs 15 ganita symbols — `ganita_f64_acos`, `_atan2`, `_cosh`,
-  `_hypot`, `_pow`, `_sinh`, and the `ganita_mat_*` linear-algebra family
-  (`mat_lu`, `mat_lu_solve`, `mat_svd`, …)
+- **hisab** needs 27 ganita symbols — `ganita_f64_hypot`, `_cosh` and `_sinh`, the
+  correctly rounded `_cr` forms of `sin`, `cos`, `exp`, `pow`, `atan2` and others, and
+  the `ganita_mat_*` linear-algebra family (`mat_lu`, `mat_lu_solve`, `mat_svd`, …)
 - **goonj** needs 6, **naad** needs 3
 
 So the entry in `[deps].stdlib` is load-bearing. It is just not load-bearing
@@ -48,7 +48,15 @@ evaluate (`exp(-k·t)`, k ∈ {2,3,5,10}, t ∈ [0,1]):
 | `f64_pow` | ≤ 4 ULP | relative ~6e-16 |
 
 x86 `f64_sin` left x87 `fsin` for fdlibm at cyrius 6.6.9; these figures are
-6.7.18's, sampled on 401 evenly spaced trig points against the host libm.
+6.7.18's, sampled on 401 evenly spaced trig points against the host libm. Cyrius 6.7.24
+gives the same bits on x86_64 at every point sampled, and at 800 of `f64_pow`.
+
+The `f64_exp` row is x86_64's. aarch64 has no instruction for it, so cycc calls
+`_f64_exp_polyfill` in `lib/math.cyr` there, and since cyrius 6.7.21 that is another
+algorithm. Of the same 241 points it rounds 1 the wrong way at 6.7.24 and 19 at 6.7.18, each
+by at most 1.1e-16. At 2.9.0 this is all that separates the two architectures in
+`scripts/audio-hash.cyr`: with that function in place of `f64_exp` in the bundle, x86_64
+gives all 21 of aarch64's hashes.
 
 For scale: one f64 epsilon is 2.2e-16, and a 24-bit audio LSB is 1.2e-7. The
 worst trig deviation is roughly **a billion times smaller than the smallest

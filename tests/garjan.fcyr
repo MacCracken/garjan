@@ -1,10 +1,10 @@
 # garjan.fcyr -- fuzz harness for the JSON deserialize boundary.
 #
-# `*_from_json_str` is garjan's only entry point taking fully attacker-controlled
-# input (docs/development/threat-model.md). This drives all 27 of them, the 21
-# synths, the voice pool, the three soorat fields, the modal bank and the exciter, with
-# hostile documents derived from each one's own `*_to_json` output, then renders or
-# reads whatever a document manages to restore.
+# garjan's `*_from_json_str` loaders are its only entry points for fully attacker-controlled
+# input (docs/development/threat-model.md). This drives all 37 of them, the 21
+# synths, the voice pool, the three soorat fields, the modal bank, the exciter and the ten
+# flat types, with hostile documents derived from each one's own `*_to_json` output, then
+# renders, builds from or reads whatever a document manages to restore.
 #
 # Every case runs in its own forked child under a time and memory limit:
 #   - one crash must not end the run, so the remaining cases still report;
@@ -63,7 +63,7 @@ include "src/bridge.cyr"
 include "src/builder.cyr"
 include "src/soorat.cyr"
 
-var ENTRY_COUNT = 27;
+var ENTRY_COUNT = 37;
 var SYNTH_COUNT = 21;                        # entries 0..20 are synths
 var ENTRY_VOICE = 21;
 var ENTRY_PRECIP_FIELD = 22;                 # entries 22..24 are soorat's data fields
@@ -71,6 +71,16 @@ var ENTRY_FIRE_EMITTER = 23;
 var ENTRY_WIND_FIELD = 24;
 var ENTRY_MODAL_BANK = 25;                   # entries 25..26 are the synths' DSP building blocks
 var ENTRY_EXCITER = 26;
+var ENTRY_RNG = 27;                          # entries 27..36 are the flat types
+var ENTRY_DCBLOCKER = 28;
+var ENTRY_PROPERTIES = 29;
+var ENTRY_MODE_CONFIG = 30;
+var ENTRY_MODESPEC = 31;
+var ENTRY_SLOT = 32;
+var ENTRY_PRECIP_BUILDER = 33;
+var ENTRY_FOOTSTEP_BUILDER = 34;
+var ENTRY_FRICTION_BUILDER = 35;
+var ENTRY_PARTICLE = 36;
 
 var FUZZ_SEED = 0x6761726A616E;              # "garjan"
 var FUZZ_RANDOM_CASES = 3000;
@@ -137,6 +147,16 @@ fn entry_name(e) {
     if (e == ENTRY_WIND_FIELD) { return "wind_field"; }
     if (e == ENTRY_MODAL_BANK) { return "modal_bank"; }
     if (e == ENTRY_EXCITER) { return "exciter"; }
+    if (e == ENTRY_RNG) { return "rng"; }
+    if (e == ENTRY_DCBLOCKER) { return "garjan_dcblocker"; }
+    if (e == ENTRY_PROPERTIES) { return "material_properties"; }
+    if (e == ENTRY_MODE_CONFIG) { return "material_mode_config"; }
+    if (e == ENTRY_MODESPEC) { return "modal_modespec"; }
+    if (e == ENTRY_SLOT) { return "voice_slot"; }
+    if (e == ENTRY_PRECIP_BUILDER) { return "precipitation_builder"; }
+    if (e == ENTRY_FOOTSTEP_BUILDER) { return "footstep_builder"; }
+    if (e == ENTRY_FRICTION_BUILDER) { return "friction_builder"; }
+    if (e == ENTRY_PARTICLE) { return "precipitation_particle"; }
     return "voice_pool";
 }
 
@@ -174,6 +194,18 @@ fn entry_make(e, sr) {
         return modal_bank_new(specs, sr);
     }
     if (e == ENTRY_EXCITER) { return exciter_new(EXCITATION_NOISE_BURST, 64, F64_HALF); }
+    if (e == ENTRY_RNG) { return rng_new(12345); }
+    if (e == ENTRY_DCBLOCKER) { return garjan_dcblocker_new(sr); }
+    if (e == ENTRY_PROPERTIES) { return material_properties(MATERIAL_WOOD); }
+    if (e == ENTRY_MODE_CONFIG) { return material_mode_config(MATERIAL_WOOD); }
+    if (e == ENTRY_MODESPEC) { return modal_modespec_new(f64_from(440), F64_HALF, F64_ONE); }
+    if (e == ENTRY_SLOT) { return voice_slot_new(); }
+    if (e == ENTRY_PRECIP_BUILDER) { return precipitation_builder_new(sr); }
+    if (e == ENTRY_FOOTSTEP_BUILDER) { return footstep_builder_new(sr); }
+    if (e == ENTRY_FRICTION_BUILDER) { return friction_builder_new(sr); }
+    if (e == ENTRY_PARTICLE) {
+        return precipitation_field_particle(precipitation_field_rain(2, 0, 0, 0, ten, ten, ten, F64_HALF, 0, 0), 1);
+    }
     return voice_pool_new(4, STEAL_OLDEST);
 }
 
@@ -205,6 +237,16 @@ fn entry_dump(e, o, sb) {
     if (e == ENTRY_WIND_FIELD) { return wind_field_to_json(o, sb); }
     if (e == ENTRY_MODAL_BANK) { return modal_bank_to_json(o, sb); }
     if (e == ENTRY_EXCITER) { return exciter_to_json(o, sb); }
+    if (e == ENTRY_RNG) { return rng_to_json(o, sb); }
+    if (e == ENTRY_DCBLOCKER) { return garjan_dcblocker_to_json(o, sb); }
+    if (e == ENTRY_PROPERTIES) { return material_properties_to_json(o, sb); }
+    if (e == ENTRY_MODE_CONFIG) { return material_mode_config_to_json(o, sb); }
+    if (e == ENTRY_MODESPEC) { return modal_modespec_to_json(o, sb); }
+    if (e == ENTRY_SLOT) { return voice_slot_to_json(o, sb); }
+    if (e == ENTRY_PRECIP_BUILDER) { return precipitation_builder_to_json(o, sb); }
+    if (e == ENTRY_FOOTSTEP_BUILDER) { return footstep_builder_to_json(o, sb); }
+    if (e == ENTRY_FRICTION_BUILDER) { return friction_builder_to_json(o, sb); }
+    if (e == ENTRY_PARTICLE) { return precipitation_particle_to_json(o, sb); }
     return voice_pool_to_json(o, sb);
 }
 
@@ -236,6 +278,16 @@ fn entry_load(e, json) {
     if (e == ENTRY_WIND_FIELD) { return wind_field_from_json_str(json); }
     if (e == ENTRY_MODAL_BANK) { return modal_bank_from_json_str(json); }
     if (e == ENTRY_EXCITER) { return exciter_from_json_str(json); }
+    if (e == ENTRY_RNG) { return rng_from_json_str(json); }
+    if (e == ENTRY_DCBLOCKER) { return garjan_dcblocker_from_json_str(json); }
+    if (e == ENTRY_PROPERTIES) { return material_properties_from_json_str(json); }
+    if (e == ENTRY_MODE_CONFIG) { return material_mode_config_from_json_str(json); }
+    if (e == ENTRY_MODESPEC) { return modal_modespec_from_json_str(json); }
+    if (e == ENTRY_SLOT) { return voice_slot_from_json_str(json); }
+    if (e == ENTRY_PRECIP_BUILDER) { return precipitation_builder_from_json_str(json); }
+    if (e == ENTRY_FOOTSTEP_BUILDER) { return footstep_builder_from_json_str(json); }
+    if (e == ENTRY_FRICTION_BUILDER) { return friction_builder_from_json_str(json); }
+    if (e == ENTRY_PARTICLE) { return precipitation_particle_from_json_str(json); }
     return voice_pool_from_json_str(json);
 }
 
@@ -338,11 +390,45 @@ fn run_block(e, o) {
     return 0;
 }
 
+# Puts a flat type to the use it has: draws from a generator, filters through a DC blocker,
+# makes modes from material tables, and builds and renders what a builder describes.
+fn use_flat(e, o) {
+    var sr = f64_from(44100);
+    var i = 0;
+    if (e == ENTRY_RNG) {
+        while (i < 64) { sink = rng_poisson(o, f64_from(30)); i = i + 1; }
+        return rng_next_f32(o);
+    }
+    if (e == ENTRY_DCBLOCKER) {
+        while (i < 64) { sink = garjan_dcblocker_process(o, F64_ONE); i = i + 1; }
+        return 0;
+    }
+    if (e == ENTRY_PROPERTIES) { return api_modes(o, sr); }
+    if (e == ENTRY_MODE_CONFIG) {
+        var specs = generate_modes(material_properties(MATERIAL_WOOD), MaterialModeConfig_pattern(o),
+          MaterialModeConfig_mode_count(o), MaterialModeConfig_damping_factor(o));
+        if (garjan_is_err(specs) == 1) { return specs; }
+        return modal_bank_new(specs, sr);
+    }
+    if (e == ENTRY_MODESPEC) {
+        sink = modal_bank_new(api_specs(ModeSpec_frequency(o), ModeSpec_amplitude(o), ModeSpec_decay(o)), sr);
+        return run_block(ENTRY_MODAL_BANK, sink);
+    }
+    var short = f64_div(F64_ONE, f64_from(50));
+    if (e == ENTRY_PRECIP_BUILDER) { return entry_synth(10, precipitation_builder_build(o), short); }
+    if (e == ENTRY_FOOTSTEP_BUILDER) { return entry_synth(14, footstep_builder_build(o), short); }
+    if (e == ENTRY_FRICTION_BUILDER) { return entry_synth(13, friction_builder_build(o), short); }
+    if (e == ENTRY_SLOT) { return VoiceSlot_age(o); }
+    return PrecipitationParticle_life(o);
+}
+
 # Renders a restored object and serializes it back, so hostile state reaches the
 # DSP loops and the writer as well as the loader. A soorat field is read instead.
 fn exercise_object(e, o) {
     var sb = str_builder_new();
-    if (e >= ENTRY_MODAL_BANK) {
+    if (e >= ENTRY_RNG) {
+        sink = use_flat(e, o);
+    } elif (e >= ENTRY_MODAL_BANK) {
         sink = run_block(e, o);
     } elif (e >= ENTRY_PRECIP_FIELD) {
         sink = read_field(e, o);
@@ -913,9 +999,17 @@ fn api_call(k, v, sr) {
     if (j == 22) { return api_field(ENTRY_MODAL_BANK, modal_bank_new(api_specs(f64_from(440), v, F64_HALF), sr)); }
     if (j == 23) { return api_field(ENTRY_MODAL_BANK, modal_bank_new(api_specs(f64_from(440), F64_ONE, v), sr)); }
     if (j == 24) { return api_field(ENTRY_EXCITER, exciter_new(EXCITATION_HALF_SINE, 32, v)); }
+    if (j == 25) { return rain_new(bridge_rain_intensity_from_rate(v), sr); }
+    if (j == 26) {
+        var th = thunder_new(bridge_thunder_distance_from_flash(h, v), sr);
+        if (garjan_is_err(th) == 1) { return th; }
+        var se = thunder_set_speed_of_sound(th, bridge_speed_of_sound(v));
+        exercise_object(1, th);
+        return se;
+    }
     return 1;
 }
-var API_F64_SLOTS = 25;
+var API_F64_SLOTS = 27;
 
 # A vec of two mode specs, a hostile one and a plain one. Returns it, or a negative code.
 fn api_specs(freq, amp, decay) {
@@ -1051,6 +1145,7 @@ fn api_exercise(stage, k, i) {
 
 # Calls synth `k`'s setters, all of them, with value `v`.
 fn api_setter(k, o, v) {
+    if (k == 1) { return thunder_set_speed_of_sound(o, v); }
     if (k == 4) { return cloth_set_wind_speed(o, v); }
     if (k == 9) { return whoosh_set_speed(o, v); }
     if (k == 10) { return precipitation_set_intensity(o, v); }
@@ -1238,4 +1333,4 @@ fn main() {
 }
 
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);

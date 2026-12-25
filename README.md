@@ -9,7 +9,8 @@ Procedural synthesis of weather, impacts, surfaces, fluids, fire, creatures, and
 ## Features
 
 ### Weather & Water
-- **Thunder**: distance-based crack + rumble with atmospheric filtering
+- **Thunder**: distance-based crack + rumble with atmospheric filtering, and the wait
+  between the flash and the sound at the speed of sound you give it
 - **Rain**: 4 intensities with Poisson-distributed stochastic drops
 - **Wind**: pink noise through state variable filter with gust modulation
 - **Precipitation**: hail, snow, surface rain with terrain-dependent character
@@ -84,12 +85,17 @@ fn main() {
     return 0;
 }
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);
 ```
 
-Every public type also serializes to / from JSON (`<type>_to_json(p, sb)` /
-`<type>_from_json_str(json)`), including the stateful synthesizers and, since 2.8.0, the
-modal bank and exciter on their own. These are garjan's own formats, not the Rust crate's
+Every type Rust serialized also serializes to / from JSON here, through functions named
+after its constructor (`fire_to_json(p, sb)` / `fire_from_json_str(json)`): the stateful
+synthesizers, the voice pool and soorat's fields, since 2.8.0 the modal bank and exciter on
+their own, and since 2.9.0 the small types, such as a generator, a mode and the three
+builders. They answer a negative `GARJAN_ERR_*` code for whatever fails. The functions a
+derive makes under a struct's own name (`Rng_to_json`) do not, see the
+[integration guide](docs/development/integration-guide.md#persistence). These are garjan's
+own formats, not the Rust crate's
 ([ADR-0014](docs/adr/0014-garjan-documents-are-not-rust-old-documents.md)).
 
 > **Round-tripping is a full session snapshot.** Since 2.5.0 the live DSP state
@@ -115,6 +121,10 @@ x86_64 Linux) — a representative slice, full table in
 | Wind | 7.63 ms | ~131x |
 | Texture (Forest) | 11.95 ms | ~84x |
 | **Insect (swarm of 8)** | **33.63 ms** | **~30x** |
+
+Those times are from cyrius 6.7.18. On 2.9.0's pins (cyrius 6.7.24, naad 2.3.6) the 26
+benchmarks take 32% to 53% fewer CPU cycles, median -44%, for the same samples on x86_64.
+On aarch64 those pins move some samples by rounding, see the [CHANGELOG](CHANGELOG.md).
 
 `insect` is the slowest: its inner loop runs once per swarm voice, so cost
 scales linearly with `swarm_count` (max 8). Most of what remains there is
@@ -142,8 +152,8 @@ Cyrius has no cargo-style features; the Rust flags map to always-on wiring:
 ## Design
 
 - **No samples**: every sound is synthesized from math
-- **No hot-path allocations**: every `process_block` allocates nothing, pinned by
-  a test.
+- **No hot-path allocations**: every `process_block` allocates nothing, however long the
+  block. `tests/allocation.tcyr` plays all 21 synths where an allocation would be refused.
 - **Deterministic**: seeded RNG, bit-identical replay guaranteed. Enforced
   across refactors by [`scripts/audio-hash.cyr`](scripts/audio-hash.cyr) — the
   test suite checks finiteness and energy, *not* exact sample values.
@@ -172,4 +182,4 @@ garjan is one component of the AGNOS audio pipeline:
 
 ## License
 
-GPL-3.0-only
+GPL-3.0-only. See [LICENSE](LICENSE).

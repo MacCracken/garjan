@@ -10,10 +10,11 @@ var BRIDGE_F32_MAX = 0x47EFFFFFE0000000;   # f32::MAX (~3.4e38) as f64: "no thun
 
 # ---- Weather bridges (badal) ----
 
-# Rain rate (mm/hr) -> RainIntensity, or BRIDGE_NO_RAIN if <= 0.
+# Rain rate (mm/hr) -> RainIntensity, or BRIDGE_NO_RAIN if it is not above 0. A NaN is not:
+# rust-old's chain falls through to the heaviest rain on one (ADR-0015).
 #must_use
 fn bridge_rain_intensity_from_rate(rate_mm_hr) {
-    if (f64_le(rate_mm_hr, 0) == 1) { return BRIDGE_NO_RAIN; }
+    if (f64_gt(rate_mm_hr, 0) == 0) { return BRIDGE_NO_RAIN; }
     if (f64_lt(rate_mm_hr, f64_div(f64_from(25), f64_from(10))) == 1) { return RAIN_INTENSITY_LIGHT; }      # < 2.5
     if (f64_lt(rate_mm_hr, f64_div(f64_from(75), f64_from(10))) == 1) { return RAIN_INTENSITY_MODERATE; }   # < 7.5
     if (f64_lt(rate_mm_hr, f64_from(50)) == 1) { return RAIN_INTENSITY_HEAVY; }
@@ -86,12 +87,21 @@ fn bridge_weather_from_threat_level(level, out_dist, out_wind, out_rain) {
 
 # ---- Thunder bridges (goonj) ----
 
-# Thunder distance from flash delay + temperature: t * (331.3 + 0.606*T_celsius).
+# Speed of sound (m/s) in air at a temperature (degrees Celsius): 331.3 + 0.606*T. For
+# thunder_set_speed_of_sound.
+#must_use
+fn bridge_speed_of_sound(temperature_celsius) {
+    return f64_add(f64_div(f64_from(3313), f64_from(10)),
+      f64_mul(f64_div(f64_from(606), f64_from(1000)), temperature_celsius));
+}
+
+# Thunder distance from flash delay + temperature: t * bridge_speed_of_sound(T_celsius).
+# thunder_new turns a distance back into a wait at 343 m/s, the speed at 19.3 degrees. To
+# hear the thunder the same t seconds after the flash at another temperature, pass that
+# temperature's bridge_speed_of_sound to thunder_set_speed_of_sound (ADR-0016).
 #must_use
 fn bridge_thunder_distance_from_flash(time_since_flash_s, temperature_celsius) {
-    var c = f64_add(f64_div(f64_from(3313), f64_from(10)),
-      f64_mul(f64_div(f64_from(606), f64_from(1000)), temperature_celsius));
-    return f64_mul(time_since_flash_s, c);
+    return f64_mul(time_since_flash_s, bridge_speed_of_sound(temperature_celsius));
 }
 
 # Distance-dependent LP cutoff for thunder rumble: clamp(5000/(1+dist*0.002), 60, 5000).

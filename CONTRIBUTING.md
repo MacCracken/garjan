@@ -20,8 +20,9 @@ frozen at [`rust-old/`](rust-old/) as the parity oracle. There is no cargo here.
   from it:
 
   ```sh
-  curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh \
-    | CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | sed 's/.*"\(.*\)"/\1/')" sh
+  curl -sSf -o build/install.sh --create-dirs \
+    https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh &&
+    CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | sed 's/.*"\(.*\)"/\1/')" sh build/install.sh
   ```
 
 ## Cleanliness Check
@@ -30,7 +31,7 @@ frozen at [`rust-old/`](rust-old/) as the parity oracle. There is no cargo here.
 cyrius deps                              # resolve + vendor dependencies
 cyrius distlib                           # REGENERATE dist/ -- see the trap below
 cyrius build src/main.cyr build/garjan   # must be WARNING-clean, not just OK
-cyrius test                              # 35 suites
+cyrius test                              # 37 suites
 cyrius fuzz
 cyrius audit                             # fmt / lint / docs / tests / bench
 ```
@@ -57,7 +58,9 @@ Three traps that have each bitten this project:
 - `#must_use` on pure functions; `#derive(accessors)` on structs.
 - **Never call `alloc` directly** — use `garjan_alloc`, which maps allocation
   failure to a negative code. Raw `alloc` returns `0`, and `0` is `GARJAN_OK`,
-  so a failure would pass every error check
+  so a failure would pass every error check. To grow something, use `garjan_vec_push`
+  and `garjan_sb_*`, or take a vec's whole room first (`vec_with_capacity`): the
+  stdlib's plain appends end the process when memory runs out
   ([ADR-0005](docs/adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)).
 - **Validate enum ids** with `garjan_enum_invalid` in any new constructor that
   takes one. Ported Rust enums are plain integers, so an unvalidated id falls
@@ -67,14 +70,15 @@ Three traps that have each bitten this project:
 - `garjan_validate_sample_rate` in every constructor,
   `garjan_validate_duration` + `garjan_validate_sample_count` in every
   `synthesize`.
-- `process_block` must not allocate. A test pins this.
+- `process_block`, the setters and the triggers must not allocate, however long the block.
+  `tests/allocation.tcyr` pins this for every synth in `each_player`.
 - DC-block every synthesis output.
 - Cross-check behaviour against `rust-old/`. Diverge only with an ADR.
 
 ## Changing DSP or Optimizing
 
 **The test suite does not verify sample values** — it asserts finiteness,
-energy and serde round-trips. An optimization can pass all 35 suites while
+energy and serde round-trips. An optimization can pass all 37 suites while
 silently changing the audio. Use the bit-exactness oracle:
 
 ```sh
@@ -94,7 +98,12 @@ them; hoist accessor reads instead.
    `creature.cyr`) as module-prefixed `var` constants, values matching the Rust
    enum's discriminants.
 3. Register it in `cyrius.cyml`'s `[lib] modules` list, **in dependency order**.
-4. Add `tests/my_synth.tcyr`: all variants, silence gate, serde round-trip.
+4. Add `tests/my_synth.tcyr`: all variants, silence gate, serde round-trip. Add the synth
+   to `each_kind` and `each_player` in `tests/kinds.cyr` too: `tests/allocation.tcyr` and
+   `tests/documents.tcyr` then cover it. A new integer field goes into
+   `garjan_json_int_key` in `src/error.cyr`. Give a type that is saved a codec under its
+   constructor's prefix: the functions a derive makes under the struct's own name report no
+   failure ([ADR-0005](docs/adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)).
 5. Extend the cross-module sweeps in `tests/garjan.tcyr` and add a benchmark to
    `tests/garjan.bcyr` — with the driving parameter set, or you are timing a
    silent fast-path.

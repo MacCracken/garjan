@@ -7,10 +7,11 @@
 # f32 -> f64. Result<Self> -> pointer / negative GARJAN_* code.
 #
 # The live components -- modal_bank, exciter,
-# transient_noise, resonance_filter, excitation_buf -- are NOT serialized; they
+# transient_noise, resonance_filter -- are NOT serialized; they
 # are reconstructed on deserialize (in impact_build_naad) from the serialized
 # material + properties + sample_rate. rng + dc_blocker state ARE serialized
-# (flattened into ImpactParams). Requires: error, logging, dsp, rng, material,
+# (flattened into ImpactParams). Rust also held an excitation_buf, which this port does
+# not need (see impact_generate). Requires: error, logging, dsp, rng, material,
 # modal foundations + the naad bundle (noise_new/noise_next_sample,
 # filter_biquad_new/filter_biquad_process_sample).
 
@@ -72,7 +73,7 @@ struct ImpactParams {
 }
 
 # ---- Impact: live synth = scalars + props ptr + live rng/dc_blocker + modal
-# bank + naad component ptrs + excitation buffer vec. ----
+# bank + naad component ptrs. ----
 #derive(accessors)
 struct Impact {
     material;
@@ -82,14 +83,13 @@ struct Impact {
     dc_blocker;
     sample_position;
     modal_bank;
-    excitation_buf;
     transient_noise;
     resonance_filter;
     exciter;
 }
 
 # Build/refresh the reconstructable components (modal bank, resonance filter,
-# transient noise, excitation buffer) from the material props + sample_rate.
+# transient noise, exciter) from the material props + sample_rate.
 # Shared by impact_new and impact_from_json_str. Returns GARJAN_OK or a
 # negative code if a naad constructor / modal bank rejects its params.
 fn impact_build_naad(self) {
@@ -122,18 +122,16 @@ fn impact_build_naad(self) {
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Impact_set_transient_noise(self, ga_ng1);
 
-    # Pre-allocate excitation buffer for max impact duration: ((decay*2 + 0.05) * sr).
+    # pdecay arrives from JSON on deserialize. Refuse one whose whole sound,
+    # ((decay*2 + 0.05) * sr) samples, is longer than any buffer garjan makes. f64_to
+    # saturates, so a value past 2^63 samples is INT64_MAX here. A negative count passes, and
+    # impact_synthesize refuses the duration behind it. Every table material sits far below
+    # this cap.
     var pdecay = MaterialProperties_decay(props);
     var max_samples = f64_to(f64_mul(f64_add(f64_mul(pdecay, F64_TWO), f64_div(f64_from(5), f64_from(100))), sr));
     if (max_samples < 0) { max_samples = 0; }
-    # pdecay arrives from JSON on deserialize. f64_to saturates from cyrius 6.6.8, so a
-    # value past 2^63 samples is INT64_MAX here; the `< 0` floor above used to catch the
-    # old INT64_MIN sentinel by accident. Every table material sits far below this cap.
     var ga_mcheck = garjan_validate_sample_count(max_samples);
     if (garjan_is_err(ga_mcheck) == 1) { return ga_mcheck; }
-    var ebuf = garjan_vec_zeros(max_samples);
-    if (garjan_is_err(ebuf) == 1) { return ebuf; }
-    Impact_set_excitation_buf(self, ebuf);
 
     # One reusable exciter. Its type/duration/amplitude vary per impact, so it
     # is built with placeholders and reconfigured by exciter_reset in
@@ -192,25 +190,16 @@ fn impact_material(self) {
 
 # Core generator: fill `output` (a vec of f64) with impact audio for the given
 # impact type at the given velocity. Ports generate_impact (naad-backend path).
-# Does not reset state; advances sample_position by output length.
+# Does not reset state; advances sample_position by output length. Allocates nothing: the
+# excitation is written into `output`, and the modal bank then replaces it sample by sample.
+# Rust kept a second buffer for it, and resized that when a block was longer. Returns 0, or
+# GARJAN_ERR_INVALID_PARAMETER for an unknown type.
 fn impact_generate(self, impact_type, velocity, output) {
     if (garjan_enum_invalid(impact_type, IMPACT_SHATTER) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var num_samples = vec_len(output);
     var sr = Impact_sample_rate(self);
     var props = Impact_props(self);
     var rng = Impact_rng(self);
-    var ebuf = Impact_excitation_buf(self);
-
-    # Grow the excitation buffer if the block is unexpectedly large.
-    while (vec_len(ebuf) < num_samples) {
-        vec_push(ebuf, 0);
-    }
-    # Zero the first num_samples entries.
-    var z = 0;
-    while (z < num_samples) {
-        vec_set(ebuf, z, 0);
-        z = z + 1;
-    }
 
     # Primary excitation: build an exciter from the impact type + velocity.
     var exc_type = impact_type_exc_type(impact_type);
@@ -226,19 +215,19 @@ fn impact_generate(self, impact_type, velocity, output) {
 
     var i = 0;
     while (i < num_samples) {
-        vec_set(ebuf, i, exciter_next_sample(exciter));
+        vec_set(output, i, exciter_next_sample(exciter));
         var abs_pos = sample_position + i;
         if (abs_pos < transient_len) {
             var env = f64_sub(F64_ONE, f64_div(f64_from(abs_pos), f64_from(transient_len)));
             var noise = noise_next_sample(transient_noise);
             var contrib = f64_mul(f64_mul(f64_mul(filter_biquad_process_sample(resonance_filter, noise), env),
                 transient_amp), velocity);
-            vec_set(ebuf, i, f64_add(vec_get(ebuf, i), contrib));
+            vec_set(output, i, f64_add(vec_get(output, i), contrib));
         }
         i = i + 1;
     }
 
-    # Shatter: add debris impulses into the excitation buffer.
+    # Shatter: add debris impulses to the excitation.
     if (impact_type == IMPACT_SHATTER) {
         var debris_window = f64_to(f64_mul(sr, f64_div(f64_from(2), f64_from(10))));   # sr*0.2
         var n_debris = 3 + rng_poisson(rng, f64_from(5));
@@ -259,18 +248,16 @@ fn impact_generate(self, impact_type, velocity, output) {
             while (j < span) {
                 var denv = f64_sub(F64_ONE, f64_div(f64_from(j), f64_from(debris_dur)));
                 var dn = rng_next_f32(rng);
-                vec_set(ebuf, offset + j, f64_add(vec_get(ebuf, offset + j), f64_mul(f64_mul(debris_amp, denv), dn)));
+                var debris = f64_mul(f64_mul(debris_amp, denv), dn);
+                vec_set(output, offset + j, f64_add(vec_get(output, offset + j), debris));
                 j = j + 1;
             }
             d = d + 1;
         }
     }
 
-    # Process excitation through the modal bank. process_block reads min(len)
-    # samples; ebuf may be longer than num_samples, so pass a num_samples view
-    # is not needed -- modal_bank_process_block clamps to min(len(exc),len(out)).
-    var modal_bank = Impact_modal_bank(self);
-    modal_bank_process_block(modal_bank, ebuf, output);
+    # Run the excitation through the modal bank, in place.
+    modal_bank_process_block(Impact_modal_bank(self), output, output);
 
     # DC blocking, then advance the sample cursor.
     var dc = Impact_dc_blocker(self);
@@ -343,8 +330,8 @@ fn impact_to_json(self, sb) {
     # in as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = ImpactParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = ImpactParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "rf", garjan_state_biquad(Impact_resonance_filter(self))));
@@ -362,7 +349,7 @@ fn impact_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = ImpactParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only

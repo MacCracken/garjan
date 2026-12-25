@@ -1,0 +1,288 @@
+# allocation.tcyr -- a refused allocation is GARJAN_ERR_ALLOCATION on every path, a
+# process_block allocates nothing, and a caller can hold everything a synth allocates in an
+# arena of its own.
+#
+# The stdlib's plain appends (vec_push, str_builder_add) end the process when a grow is
+# refused, so a path that goes back to one ends this suite, not just an assertion.
+
+include "tests/kinds.cyr"
+
+# ---- the refusing allocator ----
+
+# { requests so far, first refused request, last refused request }; requests count from 1.
+var RA_STATE: i64[3];
+
+# Hands out global heap memory, or 0 when this request is one to refuse.
+fn ra_alloc(state, size) {
+    var n = load64(state) + 1;
+    store64(state, n);
+    if (n >= load64(state + 8) && n <= load64(state + 16)) { return 0; }
+    return alloc(size);
+}
+# Grows by a new block and a copy. That is a request like any other.
+fn ra_realloc(state, old_ptr, old_size, new_size) {
+    var p = ra_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    memcpy(p, old_ptr, old_size);
+    return p;
+}
+# Frees nothing, as the global heap does.
+fn ra_nothing(state, ptr) { return 0; }
+# Resets nothing.
+fn ra_reset(state) { return 0; }
+
+# What one sweep works on: the operation, its functions, and the object or document it reads.
+var OP_MAKE = 0;
+var OP_LOAD = 1;
+var OP_SYNTH = 2;
+var OP_DUMP = 3;
+var F_MAKE = 0; var F_DUMP = 0; var F_LOAD = 0; var F_SYNTH = 0;
+var OBJ = 0; var DOC = 0;
+
+# Runs operation `op` once. Returns what it returned, with a null builder counted as refused.
+fn run_op(op) {
+    if (op == OP_MAKE) { return fncall0(F_MAKE); }
+    if (op == OP_LOAD) { return fncall1(F_LOAD, DOC); }
+    if (op == OP_SYNTH) { return fncall2(F_SYNTH, OBJ, garjan_frac(2, 100)); }
+    var sb = str_builder_new();
+    if (sb == 0) { return GARJAN_ERR_ALLOCATION; }
+    return fncall2(F_DUMP, OBJ, sb);
+}
+
+var REFUSED = 0;    # refusals tried, all sweeps
+
+# Runs `op` with request 1 refused, then with request 2, and so on until a run asks for
+# fewer. `rest` 1 also refuses every request after it, as an exhausted heap does; 0 refuses
+# that one alone, which catches a refusal that is ignored and then hidden by the next one.
+# Returns how many runs did not end in GARJAN_ERR_ALLOCATION, or -1 if the untouched run fails.
+fn sweep(op, rest) {
+    var wrong = 0;
+    var k = 1;
+    var al = allocator_new(&ra_alloc, &ra_realloc, &ra_nothing, &ra_reset, &RA_STATE);
+    while (k < 5000) {
+        store64(&RA_STATE, 0);
+        store64(&RA_STATE + 8, k);
+        store64(&RA_STATE + 16, k);
+        if (rest == 1) { store64(&RA_STATE + 16, 1 << 62); }
+        if (alloc_push(al) != 0) { return 0 - 1; }
+        var r = run_op(op);
+        alloc_pop();
+        if (load64(&RA_STATE) < k) {
+            if (garjan_is_err(r) == 1) { return 0 - 1; }
+            return wrong;
+        }
+        REFUSED = REFUSED + 1;
+        if (r != GARJAN_ERR_ALLOCATION) { wrong = wrong + 1; }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+# Sweeps every operation of one kind of object. `synth` 0 has nothing to render.
+fn sweep_kind(name, make, dump, load, synth) {
+    F_MAKE = make; F_DUMP = dump; F_LOAD = load; F_SYNTH = synth;
+    OBJ = fncall0(make);
+    assert(garjan_is_err(OBJ) == 0, name);
+    var sb = str_builder_new();
+    assert_eq(fncall2(dump, OBJ, sb), GARJAN_OK, name);
+    DOC = str_data(str_builder_build(sb));
+    var rest = 0;
+    while (rest < 2) {
+        assert_eq(sweep(OP_MAKE, rest), 0, "every refusal while building is GARJAN_ERR_ALLOCATION");
+        assert_eq(sweep(OP_LOAD, rest), 0, "every refusal while loading is GARJAN_ERR_ALLOCATION");
+        assert_eq(sweep(OP_DUMP, rest), 0, "every refusal while writing is GARJAN_ERR_ALLOCATION");
+        if (synth != 0) {
+            assert_eq(sweep(OP_SYNTH, rest), 0, "every refusal while rendering is GARJAN_ERR_ALLOCATION");
+        }
+        rest = rest + 1;
+    }
+    return 0;
+}
+
+var ARENA = 0;    # the arena of the loop below
+var RENDERED = 0;
+
+# Overwrites with ones every byte the arena has handed out, and resets it: the next object
+# gets memory that no longer looks like the last one's, or like a fresh heap's zeros.
+fn scrub_arena() {
+    var used = arena_used(allocator_state(ARENA));
+    reset_via(ARENA);
+    if (used > 0) { memset(alloc_via(ARENA, used), 0xFF, used); }
+    reset_via(ARENA);
+    return 0;
+}
+
+# Builds a synth of one kind in ARENA, renders, saves, loads and saves it again, and drops
+# it all by resetting the arena, 20 times. The global heap must not move after the first
+# round, and every round must write the same document, though each one is built in the
+# memory the last one used.
+fn loop_kind(name, make, dump, load, synth) {
+    var before = 0;
+    var kept = 0;
+    var same = 0;
+    var round = 0;
+    while (round < 20) {
+        if (round == 1) { before = alloc_used(); }
+        if (alloc_push(ARENA) != 0) { return assert(false, "the scope opens"); }
+        var o = fncall0(make);
+        if (synth != 0) { RENDERED = fncall2(synth, o, garjan_frac(2, 100)); }
+        var sb = str_builder_new();
+        var ok = fncall2(dump, o, sb);
+        var doc = str_builder_build(sb);
+        var again = str_builder_new();
+        var back = fncall1(load, str_data(doc));
+        if (garjan_is_err(back) == 0) { ok = ok + fncall2(dump, back, again); }
+        var doc2 = str_builder_build(again);
+        alloc_pop();
+        if (ok == GARJAN_OK) {
+            if (round == 0) { kept = str_clone(doc); }    # a copy: the arena is about to go
+            if (str_eq(kept, doc) == 1 && str_eq(kept, doc2) == 1) { same = same + 1; }
+        }
+        scrub_arena();
+        round = round + 1;
+    }
+    assert_eq(alloc_used() - before, 0, "19 more synths left the global heap as it was");
+    assert_eq(same, 20, "every round wrote the same document");
+    return 0;
+}
+
+var SMALL = 0;    # the allocator of the builder below
+var SMALL_ASKED = 0;
+
+# Hands out global heap memory and counts the requests.
+fn small_alloc(state, size) { SMALL_ASKED = SMALL_ASKED + 1; return alloc(size); }
+
+# Writes one kind into a full builder made with SMALL. Every grow of that builder must ask
+# SMALL, whose memory it is, and not the global heap.
+fn owner_kind(name, make, dump, load, synth) {
+    var o = fncall0(make);
+    var sb = builder_with_room(SMALL, 0);
+    SMALL_ASKED = 0;
+    assert_eq(fncall2(dump, o, sb), GARJAN_OK, name);
+    assert(SMALL_ASKED > 0, "the builder grew through its own allocator");
+    assert_eq(_sb_owner(sb), SMALL, "and still belongs to it");
+    return 0;
+}
+
+var PAD = 0;         # 8,192 spaces and more, to fill a builder with
+var CUT = 0;         # documents cut short, all kinds
+
+# Returns a builder made with allocator `al` that holds text already and has room for exactly
+# `room` more bytes, 0 to 8,191. A builder grows to twice its size, or to 64 bytes past a
+# longer append.
+fn builder_with_room(al, room) {
+    var sb = str_builder_new_a(al);
+    if (garjan_sb_str(sb, str_from_buf(PAD, 8128)) != GARJAN_OK) { return 0; }         # 8,192 bytes of room
+    if (garjan_sb_str(sb, str_from_buf(PAD, 65)) != GARJAN_OK) { return 0; }           # 16,384
+    if (garjan_sb_str(sb, str_from_buf(PAD, 8191 - room)) != GARJAN_OK) { return 0; }
+    return sb;
+}
+
+# Writes one kind into a builder that has room for 0 bytes of it, then for 1, and so on, and
+# is refused its first grow, or that and every later one. The sweeps above refuse a grow
+# only where one happens to fall; this puts one at every byte of the document, so each
+# append of a writer meets it.
+fn cut_kind(name, make, dump, load, synth) {
+    var o = fncall0(make);
+    var whole = str_builder_new();
+    assert_eq(fncall2(dump, o, whole), GARJAN_OK, name);
+    var len = str_len(str_builder_build(whole));
+    assert(len < 8000, "the document fits the room below");
+    var al = allocator_new(&ra_alloc, &ra_realloc, &ra_nothing, &ra_reset, &RA_STATE);
+    var wrong = 0;
+    var i = 0;
+    while (i < len * 2) {
+        var room = i / 2;
+        if (alloc_push(ARENA) != 0) { return assert(false, "the scope opens"); }
+        store64(&RA_STATE, 0);
+        store64(&RA_STATE + 8, 1 << 62);     # refuse nothing yet
+        var sb = builder_with_room(al, room);
+        store64(&RA_STATE, 0);
+        store64(&RA_STATE + 8, 1);           # and from here the next request, or all of them
+        store64(&RA_STATE + 16, 1);
+        if (i % 2 == 1) { store64(&RA_STATE + 16, 1 << 62); }
+        if (fncall2(dump, o, sb) != GARJAN_ERR_ALLOCATION) { wrong = wrong + 1; }
+        alloc_pop();
+        reset_via(ARENA);
+        CUT = CUT + 1;
+        i = i + 1;
+    }
+    assert_eq(wrong, 0, "a document that does not fit is GARJAN_ERR_ALLOCATION wherever it is cut");
+    return 0;
+}
+
+var SHORT_BLOCK = 0;    # 256 samples
+var LONG_BLOCK = 0;     # 44,100 samples, longer than all a synth here keeps
+
+# Plays a short and a long block of one synth where every allocation would be refused, and
+# counts the requests. Setting the synth up to sound is part of both.
+fn play_kind(name, make, play) {
+    var o = fncall0(make);
+    assert(garjan_is_err(o) == 0, name);
+    var al = allocator_new(&ra_alloc, &ra_realloc, &ra_nothing, &ra_reset, &RA_STATE);
+    store64(&RA_STATE, 0);
+    store64(&RA_STATE + 8, 1);
+    store64(&RA_STATE + 16, 1 << 62);
+    if (alloc_push(al) != 0) { return assert(false, "the scope opens"); }
+    var first = fncall2(play, o, SHORT_BLOCK);
+    var second = fncall2(play, o, LONG_BLOCK);
+    alloc_pop();
+    assert_eq(load64(&RA_STATE), 0, "neither block nor what sets it up asked for memory");
+    assert_eq(first, 0, "the short block is rendered");
+    assert_eq(second, 0, "and so is the long one");
+    var energy = 0;
+    var i = 0;
+    while (i < vec_len(LONG_BLOCK)) {
+        energy = f64_add(energy, f64_abs(vec_get(LONG_BLOCK, i)));
+        i = i + 1;
+    }
+    assert(f64_gt(energy, 0) == 1, "with a sound in it");
+    return 0;
+}
+
+# Prints `n` and `what`.
+fn say_count(n, what) {
+    var sb = str_builder_new();
+    str_builder_add_int(sb, n);
+    str_builder_add_cstr(sb, what);
+    var s = str_builder_build(sb);
+    sys_write(1, str_data(s), str_len(s));
+    return 0;
+}
+
+# Runs the suite. Returns the failure count, used as the exit code.
+fn main() {
+    alloc_init();
+    sakshi_set_level(SK_FATAL);    # each refused naad component would log an error
+
+    test_group("a caller's arena holds everything a synth allocates");
+    # First, so that anything built once and kept would be built in the arena, and be lost.
+    ARENA = arena_allocator(16 << 20);
+    each_kind(&loop_kind);
+
+    test_group("a refused allocation is GARJAN_ERR_ALLOCATION on every path of every kind");
+    each_kind(&sweep_kind);
+    assert_eq(vec_len(ModalBank_amplitude(mk_bank())), 40, "the modal bank had 40 modes to grow for");
+    assert(REFUSED > 4000, "the sweeps refused thousands of allocations, so they reached garjan");
+    say_count(REFUSED, " allocations refused\n");
+
+    test_group("process_block asks for no memory, however long the block");
+    SHORT_BLOCK = garjan_vec_zeros(256);
+    LONG_BLOCK = garjan_vec_zeros(44100);
+    each_player(&play_kind);
+
+    test_group("a builder that cannot grow, at every byte of every document");
+    PAD = garjan_alloc(8192);
+    memset(PAD, 32, 8192);
+    each_kind(&cut_kind);
+    say_count(CUT, " documents cut short\n");
+
+    test_group("a writer leaves the caller's builder with its own allocator");
+    SMALL = allocator_new(&small_alloc, &ra_realloc, &ra_nothing, &ra_reset, 0);
+    each_kind(&owner_kind);
+
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(SYS_EXIT, exit_code);

@@ -33,6 +33,8 @@ Decisions about garjan — what we chose, the context, and the consequences we a
 - [0012 — soorat's visualization data is ported ungated, with bounded sizes](0012-soorat-visualization-data-is-ported-ungated.md) — Accepted, 2026-11-16. The last Rust module, ported without waiting on soorat: flattened arrays, a 2^20-point cap, and loaders that refuse a missing member.
 - [0013 — ModalBank and Exciter serialize standalone; a bank's document carries its modes](0013-modal-bank-and-exciter-serialize-standalone.md) — Accepted, 2026-11-16. A load rebuilds the bank through `modal_bank_new`, so its coefficients are re-derived bit for bit; an exciter refuses a negative length and the stuck-active state.
 - [0014 — garjan's documents are not `rust-old`'s](0014-garjan-documents-are-not-rust-old-documents.md) — Accepted, 2026-11-16. Integer enums, flattened arrays and nested structs, a `"dsp"` member and f64 values: the table of differences, and no converter.
+- [0015 — A NaN rain rate means no rain](0015-a-nan-rain-rate-means-no-rain.md) — Accepted, 2026-12-24. A deliberate divergence: `rust-old` answers a NaN with its heaviest rain.
+- [0016 — Thunder carries its speed of sound](0016-thunder-carries-its-speed-of-sound.md) — Accepted, 2026-12-24. 343 m/s, Rust's constant, unless `thunder_set_speed_of_sound` changes it, so a flash and its thunder keep their time at any temperature.
 
 > **Format note.** 0001-0004 were written before these conventions and before
 > the port; they use `## Status` / `Accepted (vN)` headings rather than the

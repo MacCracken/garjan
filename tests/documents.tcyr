@@ -1,0 +1,237 @@
+# documents.tcyr -- rules every document obeys, checked through all 37 loaders.
+#
+# bayan 1.11.2 reads an integer past i64 as a float (or, from 2^63 to 2^64 - 1, as a u64)
+# where it refused the document before, and the derived reader wraps it: an enum id of 2^64
+# loaded as id 0. A new integer field that no list in src/error.cyr names fails here.
+
+include "tests/kinds.cyr"
+
+var INTEGERS = 0;    # integers tried, all documents
+var TOK_END = 0;     # where next_integer's integer ends
+
+# Returns 1 if byte `c` can be in a JSON number.
+fn number_byte(c) {
+    if (c >= 48 && c <= 57) { return 1; }                               # 0-9
+    if (c == 45 || c == 43 || c == 46 || c == 69 || c == 101) { return 1; }    # - + . E e
+    return 0;
+}
+
+# Finds the next integer at or after byte `i` of `doc`, skipping strings and the numbers
+# with a point or an exponent. Returns its first byte and sets TOK_END, or returns -1.
+fn next_integer(doc, i) {
+    var in_string = 0;
+    while (load8(doc + i) != 0) {
+        var c = load8(doc + i);
+        if (c == 34) { in_string = 1 - in_string; }
+        if (in_string == 0 && number_byte(c) == 1) {
+            var start = i;
+            var whole = 1;
+            while (number_byte(load8(doc + i)) == 1) {
+                if (load8(doc + i) == 46 || load8(doc + i) == 69 || load8(doc + i) == 101) { whole = 0; }
+                i = i + 1;
+            }
+            if (whole == 1) { TOK_END = i; return start; }
+            continue;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+# Returns `doc` with bytes [start, end) replaced by `text`.
+fn splice(doc, start, end, text) {
+    var sb = str_builder_new();
+    str_builder_add(sb, str_from_buf(doc, start));
+    str_builder_add_cstr(sb, text);
+    str_builder_add_cstr(sb, doc + end);
+    return str_data(str_builder_build(sb));
+}
+
+# Puts `text` in place of each integer of `doc` in turn. Returns how many of the results
+# `load` did not refuse as an invalid parameter.
+fn accepted_with(doc, load, text) {
+    var wrong = 0;
+    var i = next_integer(doc, 0);
+    while (i >= 0) {
+        var end = TOK_END;
+        INTEGERS = INTEGERS + 1;
+        if (fncall1(load, splice(doc, i, end, text)) != GARJAN_ERR_INVALID_PARAMETER) { wrong = wrong + 1; }
+        i = next_integer(doc, end);
+    }
+    return wrong;
+}
+
+# Returns `doc` with `gap` on both sides of each colon that is not in a string.
+fn with_gaps(doc, gap) {
+    var sb = str_builder_new();
+    var in_string = 0;
+    var i = 0;
+    while (load8(doc + i) != 0) {
+        var c = load8(doc + i);
+        if (c == 34) { in_string = 1 - in_string; }
+        if (in_string == 0 && c == 58) {
+            str_builder_add_cstr(sb, gap);
+            str_builder_add_cstr(sb, ":");
+            str_builder_add_cstr(sb, gap);
+        } else {
+            str_builder_add(sb, str_from_buf(doc + i, 1));
+        }
+        i = i + 1;
+    }
+    return str_data(str_builder_build(sb));
+}
+
+# Returns 1 if `load` takes `doc` with `gap` around its colons and `dump` then writes `doc`.
+fn survives_gaps(doc, gap, dump, load) {
+    var o = fncall1(load, with_gaps(doc, gap));
+    if (garjan_is_err(o) == 1) { return 0; }
+    var sb = str_builder_new();
+    if (fncall2(dump, o, sb) != GARJAN_OK) { return 0; }
+    return str_eq_cstr(str_builder_build(sb), doc);
+}
+
+# Checks one kind: its own document loads, whatever white space is in it, and no integer in it
+# can be a number that is no i64. `synth` is the walk's fifth argument and is not used.
+fn check_kind(name, make, dump, load, synth) {
+    var o = fncall0(make);
+    var sb = str_builder_new();
+    assert_eq(fncall2(dump, o, sb), GARJAN_OK, name);
+    var doc = str_data(str_builder_build(sb));
+    assert(garjan_is_err(fncall1(load, doc)) == 0, "garjan loads what it wrote");
+    assert_eq(survives_gaps(doc, "\t", dump, load), 1, "and the same with a tab around each colon");
+    assert_eq(survives_gaps(doc, "\r\n ", dump, load), 1, "or a line break and a space");
+    assert_eq(accepted_with(doc, load, "18446744073709551616"), 0, "2^64 is refused in every integer field");
+    assert_eq(accepted_with(doc, load, "9223372036854775808"), 0, "2^63 is refused in every integer field");
+    assert_eq(accepted_with(doc, load, "-9223372036854775809"), 0, "-2^63 - 1 is refused in every integer field");
+    assert_eq(accepted_with(doc, load, "1.5"), 0, "a fraction is refused in every integer field");
+    assert_eq(accepted_with(doc, load, "1.0"), 0, "and so is a float with no fraction");
+    assert_eq(accepted_with(doc, load, "-0"), 0, "and -0, which is a float, as it is to serde");
+    return 0;
+}
+
+# Returns the byte past the number that starts at byte `i` of `doc`, or `i` if none does.
+fn number_end(doc, i) {
+    while (number_byte(load8(doc + i)) == 1) { i = i + 1; }
+    return i;
+}
+
+# Fills 4 KB of stack with the word `v` and gives it back, so a function called next finds
+# `v` in every local it reads before it writes.
+fn fill_stack(v) {
+    var w[4096];
+    var i = 0;
+    while (i < 4096) {
+        store64(&w + i, v);
+        i = i + 8;
+    }
+    return 0;
+}
+
+# Returns 1 if `load` refuses `doc` as an invalid parameter whatever the stack held before. A
+# loader that ignores a member it could not read goes on with that, and it may pass every
+# later check: 0 is an id, 1 a generator's increment, 44,100 a sample rate, 0.95 a DC
+# blocker's coefficient.
+fn refused(load, doc) {
+    var n = 0;
+    fill_stack(0);
+    if (fncall1(load, doc) == GARJAN_ERR_INVALID_PARAMETER) { n = n + 1; }
+    fill_stack(1);
+    if (fncall1(load, doc) == GARJAN_ERR_INVALID_PARAMETER) { n = n + 1; }
+    fill_stack(f64_from(44100));
+    if (fncall1(load, doc) == GARJAN_ERR_INVALID_PARAMETER) { n = n + 1; }
+    fill_stack(garjan_frac(95, 100));
+    if (fncall1(load, doc) == GARJAN_ERR_INVALID_PARAMETER) { n = n + 1; }
+    if (n == 4) { return 1; }
+    return 0;
+}
+
+var MEMBERS = 0;    # members tried, all documents
+
+# Takes each member of a flat document `doc` in turn. Renames its key, which leaves the
+# document without it, and puts `null`, a string and 1e999 in place of its number. Returns
+# how many of the results `load` did not refuse as an invalid parameter.
+fn accepted_without(doc, load) {
+    var wrong = 0;
+    var i = 0;
+    while (load8(doc + i) != 0) {
+        if (load8(doc + i) == 34) {                       # a key's opening quote
+            var close = i + 1;
+            while (load8(doc + close) != 34) { close = close + 1; }
+            var num = close + 2;                          # past the quote and the colon
+            var end = number_end(doc, num);
+            MEMBERS = MEMBERS + 1;
+            if (refused(load, splice(doc, i + 1, i + 2, "~")) == 0) { wrong = wrong + 1; }
+            if (refused(load, splice(doc, num, end, "null")) == 0) { wrong = wrong + 1; }
+            if (refused(load, splice(doc, num, end, "\"1\"")) == 0) { wrong = wrong + 1; }
+            if (refused(load, splice(doc, num, end, "1e999")) == 0) { wrong = wrong + 1; }
+            i = end;
+            continue;
+        }
+        i = i + 1;
+    }
+    return wrong;
+}
+
+# Checks that the loader of one flat type needs every member its writer writes.
+fn check_members(name, make, dump, load) {
+    var sb = str_builder_new();
+    assert_eq(fncall2(dump, fncall0(make), sb), GARJAN_OK, name);
+    var doc = str_data(str_builder_build(sb));
+    assert_eq(accepted_without(doc, load), 0, "a member that is missing or no finite number is refused");
+    assert_eq(fncall1(load, "[]"), GARJAN_ERR_INVALID_PARAMETER, "and so is a document that is no object");
+    return 0;
+}
+
+# Returns a thunder's document with `metres` as its distance.
+fn thunder_at(metres) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"distance_m\":");
+    str_builder_add_cstr(sb, metres);
+    str_builder_add_cstr(sb, ",\"sample_rate\":44100.0,\"rng_state\":1,\"rng_inc\":3,\"dcb_r\":0.5}");
+    return str_data(str_builder_build(sb));
+}
+
+# Runs the suite. Returns the failure count, used as the exit code.
+fn main() {
+    alloc_init();
+    sakshi_set_level(SK_FATAL);    # a refused document may log a warning
+
+    test_group("an integer field takes only an i64 integer");
+    each_kind(&check_kind);
+    assert(INTEGERS > 1000, "more than 1,000 replacements were tried, so the scan found the integers");
+
+    test_group("a flat type's loader needs every member");
+    check_members("rng", &mk_rng, &rng_to_json, &rng_from_json_str);
+    check_members("dc blocker", &mk_dcblocker, &garjan_dcblocker_to_json, &garjan_dcblocker_from_json_str);
+    check_members("material properties", &mk_properties, &material_properties_to_json,
+      &material_properties_from_json_str);
+    check_members("mode config", &mk_mode_config, &material_mode_config_to_json, &material_mode_config_from_json_str);
+    check_members("mode", &mk_modespec, &modal_modespec_to_json, &modal_modespec_from_json_str);
+    check_members("voice slot", &mk_slot, &voice_slot_to_json, &voice_slot_from_json_str);
+    check_members("precipitation builder", &mk_precipitation_builder, &precipitation_builder_to_json,
+      &precipitation_builder_from_json_str);
+    check_members("footstep builder", &mk_footstep_builder, &footstep_builder_to_json, &footstep_builder_from_json_str);
+    check_members("friction builder", &mk_friction_builder, &friction_builder_to_json, &friction_builder_from_json_str);
+    check_members("particle", &mk_particle, &precipitation_particle_to_json, &precipitation_particle_from_json_str);
+    assert_eq(MEMBERS, 38, "all 38 members of the ten were tried");
+
+    test_group("an f64 field takes any finite number, an integer past i64 too");
+    var t = thunder_from_json_str(thunder_at("18446744073709551616"));
+    assert(garjan_is_err(t) == 0, "2^64 metres loads");
+    assert_eq(Thunder_distance_m(t), 0x43F0000000000000, "as the double 2^64");
+    var t2 = thunder_from_json_str(thunder_at("9223372036854775808"));
+    assert(garjan_is_err(t2) == 0, "2^63 metres loads");
+    assert_eq(Thunder_distance_m(t2), 0x43E0000000000000, "as the double 2^63");
+    var e = "{\"position_x\":9223372036854775808,\"position_y\":0,\"position_z\":0,\"intensity\":1,";
+    var esb = str_builder_new();
+    str_builder_add_cstr(esb, e);
+    str_builder_add_cstr(esb, "\"color_temperature_k\":1,\"flame_height\":1,\"base_radius\":1,\"ember_rate\":1}");
+    var em = fire_emitter_from_json_str(str_data(str_builder_build(esb)));
+    assert(garjan_is_err(em) == 0, "a field read by hand takes 2^63");
+    assert_eq(FireEmitter_position_x(em), 0x43E0000000000000, "as the double 2^63");
+
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(SYS_EXIT, exit_code);

@@ -42,9 +42,11 @@ Sub-block ops:
 | `process_block` wind, 512 | 88.5 us   |
 | modal bank, 8 modes, 512  | 151.2 us  |
 
-Last measured on Cyrius 6.7.18 with naad 2.3.5 / hisab 3.5.0 / goonj 2.3.2, as the best
+These times are from Cyrius 6.7.18 with naad 2.3.5 / hisab 3.5.0 / goonj 2.3.2, as the best
 of 6 alternating rounds against the 2.6.3 build, at a load average near 5.5. Run-to-run
-spread is roughly 3%, so treat single-run differences under that as noise.
+spread is roughly 3%, so treat single-run differences under that as noise. **On the pins of
+2.9.0 every op is faster than its row**, by the cycles in the next note. The tables wait
+for a quiet machine: at a load average near 60 a time measures the load.
 
 > **These ops are not like-for-like with `rust-old/benches/benchmarks.rs`.** Several run
 > other settings: thunder at 2 km, not 500 m; fire at 0.5, not 0.7; an insect swarm of 8
@@ -52,6 +54,19 @@ spread is roughly 3%, so treat single-run differences under that as noise.
 > through `process_block`, not `synthesize`. Compare the two tables only after aligning
 > them (see the roadmap).
 
+> **Moving to cyrius 6.7.24, naad 2.3.6, hisab 3.6.0 and goonj 2.4.0 (2.9.0) cut the work
+> by almost half.** Against the 2.8.0 build on its own pins, the 26 ops take 32% to 53%
+> fewer CPU cycles, median -44%, and 39% to 53% fewer instructions, median -47%. `insect`
+> gained most (203.4 to 96.1 million cycles per second of audio, -53%), the modal bank
+> least (-32%). Counted per op in user mode by the processor's own counters, which leave
+> out the time an op waits for a core, over 12 alternating rounds on a Ryzen 7 5800H, the
+> best round's cycles and the median round's instructions. Nearly all of it is the pins':
+> the 2.8.0 source built on them runs the same number of instructions as 2.9.0, to 0.3%, but
+> for the three impacts. Those run 2% to 5% fewer in 2.9.0, which no longer clears and
+> fills a second buffer. The rest was not attributed between the compiler and the
+> dependencies. On x86_64 every audio hash is unchanged. On aarch64 seven move, by rounding,
+> see the [CHANGELOG](CHANGELOG.md).
+>
 > **2.8.0 was flat**: median +0.1% across the 26 ops against the 2.7.0 build, best of 6
 > alternating rounds. A modal bank now stores each mode's frequency and decay when it is
 > built, and processing is unchanged.
@@ -98,7 +113,7 @@ spread is roughly 3%, so treat single-run differences under that as noise.
 
 ## Notes
 
-- **`insect` (swarm of 8) remains the hot spot at ~29x real-time**, though
+- **`insect` (swarm of 8) remains the hot spot, ~30x real-time in the table**, though
   2.3.0 took it from 49.9 ms to 42.6 ms (−15%; wing-buzz and cricket gained
   ~25%). Its per-sample loop runs once per swarm voice, so cost scales linearly
   with `swarm_count` (capped at 8): measured 7.5 / 12.7 / 23.5 / 42.7 ms at
@@ -121,7 +136,7 @@ spread is roughly 3%, so treat single-run differences under that as noise.
 - The Cyrius port widened `f32` → `f64` throughout and calls the naad DSP
   bundle without the Rust crate's inlining/vectorization, so per-sample cost is
   higher than the original Rust numbers — still comfortably real-time
-  everywhere, though `insect` at ~20x has the least headroom.
+  everywhere, though `insect` has the least headroom.
 - Most remaining time is inside naad, in per-sample noise generation and
   biquad/SVF filtering, not in garjan's own arithmetic. 2.0.5 took the
   garjan-side hoisting wins; further gains need naad-level or algorithmic work.

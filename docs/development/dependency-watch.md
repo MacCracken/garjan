@@ -43,7 +43,7 @@ Two consequences drive every rule below:
    done
    ```
 
-   Expected: no output. At 2.7.0 it is clean across garjan's 534 names and all 45
+   Expected: no output. At 2.9.0 it is clean across garjan's 578 names and all 41
    vendored files. (The pattern above skips enum members; garjan declares no enums, but
    a dependency's members can still collide with a garjan `var`. Check them too.)
 
@@ -52,7 +52,7 @@ Two consequences drive every rule below:
    build warned nine times and kept prani's functions over garjan's. That was harmless
    only because both structs were three 8-byte words in the same order. garjan's is
    `GarjanDcBlocker` since 2.7.0 (Rust's was `pub(crate)`), and dhvani's closure is clean:
-   69 other bundles plus dhvani's own source.
+   72 other vendored files plus its own 75 source files, re-checked at 2.9.0.
 
 ## naad
 
@@ -81,8 +81,10 @@ libraries its consumers link. Three waves so far:
 **naad 2.3.4 returns `NAAD_ERR_ALLOCATION` (-6)** from `noise_new`,
 `filter_biquad_with_gain`, `filter_svf_new` and `modulation_lfo_new` on a refused
 allocation, where 2.3.3 wrote through the null pointer. garjan's checks already treated
-any negative result as `GARJAN_ERR_ALLOCATION`, so nothing in `src/` changed, and the
-constructor sweep went from 312 faults in 650 refusals to none.
+any negative result of `noise_new` as `GARJAN_ERR_ALLOCATION`, so nothing in `src/`
+changed, and the constructor sweep went from 312 faults in 650 refusals to none. Since
+2.9.0 `garjan_map_naad_error` knows the code too, so a refused filter or LFO is
+`GARJAN_ERR_ALLOCATION` and not `GARJAN_ERR_SYNTHESIS_FAILED`.
 
 Expect more prefixing. Budget a rename pass on each minor bump.
 
@@ -111,19 +113,21 @@ that stays the consuming application's job.
 **A stdlib leaf since 2.7.0.** It was a `[deps.sakshi]` git package through 2.6.3, pinned
 to the tag hisab declared. hisab 3.4.2 dropped that package, because nothing in hisab
 calls it, and goonj's `dist/goonj.deps` sidecar names the leaf instead. garjan now lists
-`"sakshi"` in `[deps].stdlib`. The bytes are the same 2.5.10 the 6.7.18 toolchain folds,
-and the lock drops sakshi's commit row.
+`"sakshi"` in `[deps].stdlib` and takes the version the toolchain folds, 2.7.1 at cyrius
+6.7.24.
 
-**`dist/garjan.deps` does not name it.** `cyrius distlib` writes only `bayan` there,
-though the bundle calls five `sakshi_*` functions. Consumers so far include sakshi
-themselves. Check the sidecar before relying on it for a new consumer.
+**`dist/garjan.deps` names only `bayan`, and that is enough.** The bundle calls five
+`sakshi_*` functions, but `cyrius distlib` leaves out what a dependency's own sidecar
+already brings, and `dist/goonj.deps` names sakshi. Checked at 2.9.0: a consumer that
+declares garjan, naad, hisab and goonj, and lists neither leaf, gets both vendored,
+builds without a warning and runs.
 
 ## Cyrius toolchain + vendored stdlib
 
-**Status:** pinned to **6.7.18**
-([tag `6.7.18`](https://github.com/MacCracken/cyrius/releases/tag/6.7.18),
-2026-10-23), still the newest release at 2.7.0. naad 2.3.5, hisab 3.5.0 and goonj 2.3.2
-pin it exactly, and at 2.7.0 each was its project's newest tag. Check newest over HTTPS, `git ls-remote --tags
+**Status:** pinned to **6.7.24**
+([tag `6.7.24`](https://github.com/MacCracken/cyrius/releases/tag/6.7.24),
+2026-12-19), the last release of the 6.7 line. naad 2.3.6, hisab 3.6.0 and goonj 2.4.0
+pin it exactly. Check newest over HTTPS, `git ls-remote --tags
 https://github.com/MacCracken/<repo>.git`: the `origin` of a local clone is SSH.
 The pin tracks published releases only; never pin to
 `main` or an unreleased tag, because CI installs the pin through the canonical
@@ -170,36 +174,61 @@ replacement exists in the oldest consumer's `~/.cyrius/versions/<pin>/lib/`.
 
 The same goes for syntax. Through 2.6.3, `src/` stayed off 6.7.x features for dhvani's
 6.6.10: `const` and `do` stop that build, and a `!` is worse, because before 6.7.3 it
-compiled as a silent no-op. Since 2.7.0 the oldest consumer pin is 6.7.18, so 6.7.x syntax
-is allowed. The rule returns if a consumer arrives on an older pin.
+compiled as a silent no-op. Since 2.9.0 the floor below settles both: nothing older than
+6.7.23 builds garjan's dependencies, so a call or a form that 6.7.23 has is allowed.
 
-**One deliberate coupling, pinned by a test.** `garjan_vec_zeros` writes `lib/vec.cyr`'s
-header, and `tests/dsp.tcyr` holds that layout. A red test after a bump means upstream moved:
-follow it, and do not loosen the test. The second coupling, `whistle_svf_band_pass`, a copy
-of naad's filter step, went at 2.7.0: whistle calls naad's `filter_svf_process_sample_into`,
-which dhvani's naad has had since it moved to 2.3.3.
+**What garjan still knows of its dependencies' insides.** The state codecs read and write
+the word behind `NoiseGenerator_rng` and `Lfo_rng`, naad's generator state, for which naad
+has no accessor (ADR-0008). The `garjan_sb_*` helpers call `_sb_owner`, a private name of
+the stdlib's `str`. If either moves, `tests/garjan.tcyr`'s restore tests or the build says
+so. Two older couplings are gone: `garjan_vec_zeros` wrote `lib/vec.cyr`'s header until
+2.9.0, and now hands its buffer to `vec_from_buf`, and whistle's copy of naad's filter
+step went at 2.7.0.
 
-**Upgrade gotcha — a consumer's floor can move with no garjan change.** Since 2.6.0
-garjan's dep set needs cyrius 6.7.2 or later: the bundles use `const`, including as
-array sizes. Re-measured at 2.7.0 with naad 2.3.5, hisab 3.5.0 and goonj 2.3.2: 6.7.2
-builds the smoke binary and passes the soorat and whistle suites, and 6.7.1 fails inside
-naad's bundle. Since 2.7.0 `dist/garjan.cyr` itself uses `sizeof(...)` as an array size,
-in whistle and soorat. Measure the floor at each bump, because upstream's figure is for
-its own bundle.
+**Upgrade gotcha — a consumer's floor can move with no garjan change.** From 2.9.0 the
+floor is **cyrius 6.7.23**, and it is hisab's: hisab 3.6.0 returns `f32` from functions,
+which 6.7.22 refuses. On 6.7.23 the smoke binary builds and the soorat, whistle and
+allocation suites pass. garjan's own source needs 6.7.21, for `vec_with_capacity`,
+`vec_from_buf` and `_sb_owner`. Through 2.8.0 the floor was 6.7.2. Measure it at each
+bump, because upstream's figure is for its own bundle.
 
 **Upgrade gotcha — the writer has to stay inside what the parser accepts.** bayan 1.11
-refuses duplicate keys, leading zeros, integers outside i64 and malformed numbers.
+refuses duplicate keys, leading zeros and malformed numbers, and through 1.11.1 it refused
+integers outside i64 too.
 `garjan_dsp_node` treats a failed parse as a pre-2.5.0 document with no `"dsp"`, so a
 document the tree parser refuses still loads, with its live state silently gone. Compare
 the writer's bytes across the bump and round-trip real state, as the checklist below says.
 
-**Upgrade gotcha — a whole-bundle dependency can bring new leaves.** bayan 1.11.1 pulled
-`slice`, `hashseed` and `lib/unicode/` into `lib/`, and goonj 2.3.1 `simd`. `cyrius deps`
-vendors them, so nothing needs declaring, but check `git status lib`.
+**Upgrade gotcha — a parser that starts to accept is a change too.** bayan 1.11.2 (cyrius
+6.7.19) reads an integer outside i64, which 1.11.1 refused with the whole document: as a
+`JTAG_UINT` from 2^63 to 2^64 - 1, and as the nearest float beyond. The derived reader
+does its own reading and wraps such an integer, so an enum id of 2^64 loaded as id 0 and
+an rng word as another word. Every test passed. The old tree beside the new one, over the
+fuzz harness's cases, showed it. Since 2.9.0 garjan's own loaders refuse a number that is
+not an i64 integer in every integer field. A loader that reads through the derived reader
+relies on `garjan_json_int_key` in `src/error.cyr`, which names those fields: add a new one
+there, and `tests/documents.tcyr` fails until you do. One that reads every member by hand
+uses `garjan_json_read_int`. The derived reader itself, called as `Rng_from_json_str` and
+the like, still wraps. `-0` changed in the same release, from the integer 0 to the float
+-0.0, so an integer field refuses it and a field read with `garjan_json_read_f64` keeps the
+sign.
+
+**Upgrade gotcha — the two readers of one document can disagree about white space.** The
+derived reader of cyrius 6.7.18 did not skip a tab or a line break beside a member's colon,
+and read an integer behind it as 0. bayan's tree parser did skip it, so `garjan_json_open`
+passed the document. The derived reader of 6.7.23 and 6.7.24 skips it too.
+`tests/documents.tcyr` puts both around every colon.
+
+**Upgrade gotcha — a whole-bundle dependency can bring new leaves, or drop them.** bayan
+1.11.1 pulled `slice`, `hashseed` and `lib/unicode/` into `lib/`, and goonj 2.3.1 `simd`.
+`cyrius deps` vendors them, so nothing needs declaring, but check `git status lib`. At
+6.7.24 nothing requires `lib/unicode/` any more, and `cyrius deps` refuses to go on over
+the stale copies until they are removed.
 
 **Upgrade gotcha — `f64_le` / `f64_ge` left `lib/` at 6.6.13.** They are compiler
-builtins now, and `f64_fmod` is gone from `lib/` too. So a diff of `lib/` alone reports
-them as removed; compile a call before treating that as a break.
+builtins now, so a diff of `lib/` alone reports them as removed; compile a call before
+treating that as a break. It goes the other way too: `lib/math.cyr` has an `f64_fmod` since
+6.7.21, where 6.6.20 to 6.7.20 had none.
 
 **Upgrade gotcha — `cyrius deps` only re-vendors what something still requires.** A
 file that lost its last requirer stays in `lib/` at its old version, and the lock
@@ -228,34 +257,37 @@ consumer that actually calls it gets the failure. That is exactly how
 a passing build. **So after any bump the build must be warning-CLEAN, not merely
 `OK`,** and never reach for `--allow-undef`.
 
-## Upstream defects to file
+## Upstream defects
 
-The 2.6.3 fault sweep refused each allocation in turn, on every construct, load,
-synthesize and serialize path. These remaining crashes and exits are in dependencies, not
-in garjan. Re-run the sweep when any of them is fixed. The method is in the
-[2.6.3 audit](../audit/2026-11-07-audit-3.md).
+**None open.** The 2.6.3 fault sweep refused each allocation in turn, on every construct,
+load, synthesize and serialize path, and found crashes and exits in the dependencies. All
+of them are fixed, and garjan has the fixes:
 
-| Item | Where | Defect |
-|---|---|---|
-| ~~U1~~ | naad | Fixed in naad 2.3.4: `noise_new`, `filter_biquad_with_gain`, `filter_svf_new` and `modulation_lfo_new` return `NAAD_ERR_ALLOCATION`. garjan takes it from 2.7.0 |
-| ~~U1b~~ | naad | Fixed in naad 2.3.4: `naad_vec_zeros` returns 0 for a refused or wrapping size |
-| U2 | cyrius | the `#derive(Serialize)` reader memsets a refused allocation |
-| U3 | stdlib, bayan | `str_builder` and bayan's builder exit the process on a refused allocation, and some growth paths fault first |
-| U4 | bayan | `bayan_json_v_obj_set` stores a null pair when its pair allocation is refused, and the builder then faults on it |
+| Item | Where | Defect | Fixed |
+|---|---|---|---|
+| U1 | naad | `noise_new`, `filter_biquad_with_gain`, `filter_svf_new` and `modulation_lfo_new` wrote through a refused allocation | naad 2.3.4 returns `NAAD_ERR_ALLOCATION`; garjan 2.7.0 |
+| U1b | naad | `naad_vec_zeros` faulted on a refused or wrapping size | naad 2.3.4 returns 0; garjan 2.7.0 |
+| U2 | cyrius | the `#derive(Serialize)` reader memset a refused allocation | the reader answers 0, and garjan 2.9.0's own loaders report that as `GARJAN_ERR_ALLOCATION` |
+| U3 | stdlib, bayan | `str_builder` and bayan's builder exit the process on a refused allocation | their `_a` forms report it, and garjan 2.9.0 calls those. The plain forms still exit, by design |
+| U4 | bayan | `bayan_json_v_obj_set` stored a null pair, on which the builder faulted | it answers -1 for that, and `bayan_json_v_obj_set_a` reports a refused growth too; garjan 2.9.0 calls that one |
 
-**garjan's side of the contract held.** Every naad constructor result is checked, and
-`garjan_noise_new` treats a 0 or a negative return as `GARJAN_ERR_ALLOCATION`.
-`tests/naad_failure.tcyr` proves it at all 21 constructors, for `NAAD_ERR_ALLOCATION`
-among others. When naad fixed U1, nothing in garjan changed. At 2.7.0 a sweep that refuses
-each allocation of every synth constructor in turn, 650 cases, ends in an error code every
-time. Against naad 2.3.3, 312 of them faulted.
+`tests/allocation.tcyr` is that sweep as a test. It refuses every allocation of the 21
+synths, the fields, the modal bank, the exciter, the voice pool and the ten small types, one
+at a time and with all that follow, while each is built, rendered, written and loaded:
+26,895 refusals, every one answered with `GARJAN_ERR_ALLOCATION`. A dependency that goes
+back to faulting or exiting ends that suite. It does not call the derived codecs under a
+struct's own name, which still exit and answer 0
+([threat model](threat-model.md#attack-surface-deserialization)).
+
+`tests/naad_failure.tcyr` still proves that every constructor reports a naad failure it is
+handed, `NAAD_ERR_ALLOCATION` among others.
 
 **bayan's strictness depends on the consumer's toolchain.** bayan 1.11, garjan's pin,
 refuses duplicate keys, leading zeros and deep nesting. A consumer on an older bayan gets
-a parser that accepts them. dhvani was one until it moved to cyrius 6.7.18, which ships
-bayan 1.11.1. `garjan_json_open`
-checks every member it sees, so both copies of a duplicate key go through the same
-checks, but a test that expects a refusal on those grounds passes only under the pin.
+a parser that accepts them. No consumer has one now, and none can under the floor above.
+`garjan_json_open` checks every member it sees, so both copies of a duplicate key go
+through the same checks, but a test that expects a refusal on those grounds passes only
+under the pin.
 
 ## Upgrade checklist
 

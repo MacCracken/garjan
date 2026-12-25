@@ -23,8 +23,8 @@ cyrius test                              # run tests/*.tcyr
   dist bundle and exercises a few paths so the bundle is known to compile and
   link.
 - `dist/garjan.cyr` — the generated single-file bundle consumers include.
-- `tests/` — 33 `.tcyr` suites (auto-discovered), plus `garjan.bcyr`
-  (benchmarks) and `garjan.fcyr` (fuzz).
+- `tests/` — 37 `.tcyr` suites (auto-discovered), plus `kinds.cyr`, which two of them
+  share, `garjan.bcyr` (benchmarks) and `garjan.fcyr` (fuzz).
 - `scripts/audio-hash.cyr` — the bit-exactness oracle for DSP changes.
 - `rust-old/` — the original Rust source, frozen as the parity oracle. **Do not
   modify it.**
@@ -34,8 +34,8 @@ cyrius test                              # run tests/*.tcyr
 ## Using garjan from another project
 
 Include the bundle and declare garjan's dependencies in your own `cyrius.cyml`,
-exactly as this repo does. Constructors return a heap pointer or a negative
-`GARJAN_ERR_*` code — check with `garjan_is_err`:
+exactly as this repo does. They need cyrius 6.7.23 or later. Constructors return a heap
+pointer or a negative `GARJAN_ERR_*` code — check with `garjan_is_err`:
 
 ```cyrius
 include "dist/garjan.cyr"
@@ -49,7 +49,7 @@ fn main() {
     return 0;
 }
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);
 ```
 
 Five worked programs are in [`../examples/`](../examples/). For real-time use,

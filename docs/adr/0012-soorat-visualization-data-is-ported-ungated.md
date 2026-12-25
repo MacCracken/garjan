@@ -44,7 +44,8 @@ Port the module now as `src/soorat.cyr`, compiled always, with these choices:
   `GARJAN_ERR_INVALID_PARAMETER`. The product is tested by division, so it cannot wrap. A
   refused allocation returns `GARJAN_ERR_ALLOCATION` (ADR-0005).
 - **Non-finite inputs pass through.** A NaN direction gives NaN velocities, as in Rust and
-  as in `bridge.cyr`. The writer then emits `null`, which the loader refuses, as serde did.
+  as in most of `bridge.cyr` ([ADR-0015](0015-a-nan-rain-rate-means-no-rain.md) has the
+  exceptions). The writer then emits `null`, which the loader refuses, as serde did.
 - **The JSON shape follows the flattened fields.** Each writer emits a derived scalar
   object and splices its array in. Each loader goes through `garjan_json_open`, then reads
   every member by hand and **refuses a missing member**, which closes ADR-0010's first gap

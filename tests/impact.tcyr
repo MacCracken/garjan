@@ -23,6 +23,69 @@ fn impact_doc_with_decay(decay_text) {
     return str_data(str_builder_build(sb));
 }
 
+# Plays a fresh impact in one block of `n` samples and checks each quarter's sum of absolute
+# values, in billionths, to one millionth.
+fn check_levels(material, rate, ty, n, q1, q2, q3, q4) {
+    var want: i64[4];
+    store64(&want, q1);
+    store64(&want + 8, q2);
+    store64(&want + 16, q3);
+    store64(&want + 24, q4);
+    var block = garjan_vec_zeros(n);
+    assert_eq(impact_process_block(impact_new(material, f64_from(rate)), ty, block), 0, "it plays");
+    var q = 0;
+    while (q < 4) {
+        var sum = 0;
+        var i = n * q / 4;
+        while (i < n * (q + 1) / 4) {
+            sum = f64_add(sum, f64_abs(vec_get(block, i)));
+            i = i + 1;
+        }
+        var off = f64_to(f64_mul(sum, f64_from(1000000000))) - load64(&want + q * 8);
+        assert(off > 0 - 1000 && off < 1000, "a quarter of it is as loud as it was");
+        q = q + 1;
+    }
+    return 0;
+}
+
+# Plays a fresh impact of each material and type in one block of 140,000 samples, longer than
+# any material's sound, and compares its start with impact_synthesize's buffer, bit for bit.
+# `fill` is the whole number the block holds before. Skips a shatter of a sound shorter than
+# its debris window, whose debris depends on the block's length. Returns how many differ or
+# hold a sample that is not finite.
+fn long_blocks_wrong(fill) {
+    var sr = f64_from(44100);
+    var block = garjan_vec_zeros(140000);
+    var wrong = 0;
+    var tried = 0;
+    var m = MATERIAL_METAL;
+    while (m <= MATERIAL_CERAMIC) {
+        var ty = IMPACT_TAP;
+        while (ty <= IMPACT_SHATTER) {
+            var want = impact_synthesize(impact_new(m, sr), ty);
+            if (ty != IMPACT_SHATTER || vec_len(want) > 8840) {
+                tried = tried + 1;
+                var i = 0;
+                while (i < 140000) { vec_set(block, i, f64_from(fill)); i = i + 1; }
+                var bad = impact_process_block(impact_new(m, sr), ty, block);
+                i = 0;
+                while (i < 140000) {
+                    if (i < vec_len(want)) {
+                        if (vec_get(block, i) != vec_get(want, i)) { bad = 1; }
+                    }
+                    if (garjan_is_finite(vec_get(block, i)) == 0) { bad = 1; }
+                    i = i + 1;
+                }
+                if (bad != 0) { wrong = wrong + 1; }
+            }
+            ty = ty + 1;
+        }
+        m = m + 1;
+    }
+    if (tried < 36) { return 0 - tried; }
+    return wrong;
+}
+
 # Runs the parity tests for src/impact.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -110,10 +173,27 @@ fn main() {
     while (ia_b < 50) { impact_process_block(ia, IMPACT_STRIKE, ia_out); ia_b = ia_b + 1; }
     assert_eq(alloc_used() - ia_before, 0, "50 impact blocks allocate 0 bytes");
 
-    # --- 2.5.3: a hostile prop_decay must not size the excitation buffer ---
+    # Levels of 2.8.0 on its own pins, in billionths. At 1,000 Hz some debris falls on other
+    # debris, and has to add to it.
+    test_group("an impact sounds as it did in 2.8.0");
+    check_levels(MATERIAL_WOOD, 44100, IMPACT_TAP, 2000, 148464765627, 99102755304, 76499363583, 58993162029);
+    check_levels(MATERIAL_METAL, 44100, IMPACT_STRIKE, 2000, 493645130703, 467660966838, 435078725172, 407506558697);
+    check_levels(MATERIAL_GLASS, 44100, IMPACT_CRASH, 2000, 1601626086593, 1558093104312, 1414400534461, 1278566120606);
+    check_levels(MATERIAL_GLASS, 44100, IMPACT_SHATTER, 10000, 5715920114026, 3438660224911, 2484845927094,
+      1785917638080);
+    check_levels(MATERIAL_EARTH, 1000, IMPACT_SHATTER, 400, 2908887615, 4115013252, 241231174, 366604);
+
+    # --- 2.9.0: the excitation is built in the caller's block ---
+    # Through 2.8.0 it had a buffer of its own, as long as the material's whole sound, which
+    # grew when a block was longer.
+    test_group("a block longer than the sound");
+    assert_eq(long_blocks_wrong(0), 0, "each material and type starts as impact_synthesize renders it");
+    assert_eq(long_blocks_wrong(1), 0, "and what the block held before is not heard");
+
+    # --- 2.5.3: a hostile prop_decay must not size a buffer ---
     # cyrius 6.6.8 made f64_to saturate. Past 2^63 samples used to land on INT64_MIN,
-    # which impact_build_naad's `< 0` floor clamped to an empty buffer by accident; it
-    # now lands on INT64_MAX and the sizing loop ran until memory ran out.
+    # which impact_build_naad's `< 0` floor clamped to an empty buffer by accident; it then
+    # landed on INT64_MAX, and the loop that sized the buffer ran until memory ran out.
     test_group("hostile prop_decay is refused at load");
     assert(garjan_is_err(impact_from_json_str(impact_doc_with_decay("1e308"))) == 1,
       "prop_decay overflowing to +Inf samples rejected");
@@ -140,4 +220,4 @@ fn main() {
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

@@ -41,8 +41,28 @@ fn main() {
     assert_eq(garjan_key_is(0, "dsp"), 0, "a null key is no match");
     assert_eq(garjan_key_is(str_from("dsp"), 0), 0, "a null literal is no match");
 
+    test_group("garjan_json_open keeps integers integers");
+    assert_eq(garjan_json_open("{\"rng_state\":-5}"), 0, "a negative generator word is taken");
+    assert_eq(garjan_json_open("{\"rng_state\":-9223372036854775808}"), 0, "and so is the lowest i64");
+    assert_eq(garjan_json_open("{\"rng_state\":18446744073709551616}"), GARJAN_ERR_INVALID_PARAMETER, "2^64 is not");
+    assert_eq(garjan_json_open("{\"terrain\":1.0}"), GARJAN_ERR_INVALID_PARAMETER, "a float is no enum id");
+    assert_eq(garjan_json_open("{\"sample_rate\":18446744073709551616}"), 0, "an f64 field takes 2^64");
+    assert_eq(garjan_json_open("{\"sample_rate\":9223372036854775808}"), 0, "and 2^63");
+    assert_eq(garjan_json_open("{\"sample_rate\":1e999}"), GARJAN_ERR_INVALID_PARAMETER, "but not an overflow");
+
+    test_group("garjan_json_check_int");
+    assert_eq(garjan_json_check_int("{\"a\":3}", "a"), GARJAN_OK, "an integer");
+    assert_eq(garjan_json_check_int("{\"b\":3}", "a"), GARJAN_OK, "a missing member");
+    assert_eq(garjan_json_check_int("{\"a\":3.0}", "a"), GARJAN_ERR_INVALID_PARAMETER, "a float");
+    assert_eq(garjan_json_check_int("{\"a\":", "a"), GARJAN_ERR_INVALID_PARAMETER, "a document cut short");
+
+    test_group("garjan_json_has");
+    assert_eq(garjan_json_has("{\"a\":0}", "a"), 1, "a member that is 0 is there");
+    assert_eq(garjan_json_has("{\"a\":0}", "b"), 0, "a missing one is not");
+    assert_eq(garjan_json_has("{\"a\":0", "a"), GARJAN_ERR_INVALID_PARAMETER, "a document that does not parse");
+
     return assert_summary();
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

@@ -251,6 +251,18 @@ fn main() {
         rt_i = rt_i + 1;
     }
     assert_eq(rt_bad, 0, "all 800 particle words restore bit for bit");
+    var pt_sb = str_builder_new();
+    var pt = precipitation_field_particle(r100, 41);
+    assert_eq(precipitation_particle_to_json(pt, pt_sb), GARJAN_OK, "one particle writes");
+    var pt_b = precipitation_particle_from_json_str(str_data(str_builder_build(pt_sb)));
+    var pt_bad = 0;
+    var pt_w = 0;
+    while (pt_w < 8) {
+        if (load64(pt + pt_w * 8) != load64(pt_b + pt_w * 8)) { pt_bad = pt_bad + 1; }
+        pt_w = pt_w + 1;
+    }
+    assert_eq(pt_bad, 0, "and loads bit for bit");
+    assert_eq(precipitation_particle_from_json_str("{}"), GARJAN_ERR_INVALID_PARAMETER, "an empty one is refused");
     var wt_src = WindField_velocities(wg);
     var wt_dst = WindField_velocities(wind_field_from_json_str(doc_of(2, wg)));
     var wt_bad = 0;
@@ -329,4 +341,4 @@ fn main() {
 }
 
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

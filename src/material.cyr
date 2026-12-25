@@ -3,8 +3,8 @@
 # Ports rust-old/src/material.rs (Material enum + MaterialProperties +
 # MaterialModeConfig + mode_config/properties). f32 -> f64. Structs are typed
 # for #derive(Serialize). `pattern` is a MODE_PATTERN_* int (from modal.cyr).
-# Requires: modal.cyr (MODE_PATTERN_* constants). Constants use f64_from /
-# f64_div for readability.
+# Requires: modal.cyr (MODE_PATTERN_* constants), error.cyr (the JSON read
+# helpers). Constants use f64_from / f64_div for readability.
 
 # ---- Material ----
 var MATERIAL_METAL   = 0;
@@ -43,6 +43,34 @@ fn material_properties_new(resonance, bandwidth, decay, brightness, transient) {
     return p;
 }
 
+# Serializes material properties into str_builder `sb` as one flat object. Returns GARJAN_OK,
+# or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn material_properties_to_json(p, sb) {
+    if (MaterialProperties_to_json_a(_sb_owner(sb), p, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores material properties from material_properties_to_json's document. Returns a pointer,
+# GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing member, or
+# one that is not a finite number, or GARJAN_ERR_ALLOCATION.
+#must_use
+fn material_properties_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[40];    # the five members, in struct order
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "resonance", wp));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "bandwidth", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "decay", wp + 16));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "brightness", wp + 24));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "transient", wp + 32));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    return material_properties_new(load64(wp), load64(wp + 8), load64(wp + 16), load64(wp + 24),
+      load64(wp + 32));
+}
+
 # ---- MaterialModeConfig (pattern MODE_PATTERN_*, mode_count, damping_factor) ----
 #derive(accessors)
 #derive(Serialize)
@@ -62,6 +90,42 @@ fn material_mode_config_new(pattern, mode_count, damping_factor) {
     MaterialModeConfig_set_mode_count(c, mode_count);
     MaterialModeConfig_set_damping_factor(c, damping_factor);
     return c;
+}
+
+# Serializes a mode configuration into str_builder `sb` as one flat object. Returns GARJAN_OK,
+# or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn material_mode_config_to_json(c, sb) {
+    if (MaterialModeConfig_to_json_a(_sb_owner(sb), c, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Most modes a document may ask for. generate_modes loops as often as it is told, so a count
+# out of a document needs a bound of its own. The tables below stop at 12, and a bank of
+# 1,000 modes takes twice as long to compute as its sound lasts: 45 us a sample at 44.1 kHz
+# on a Ryzen 7 5800H. material_mode_config_new takes any count, so a configuration built
+# with more than this saves and does not load.
+var GARJAN_MAX_LOADED_MODES = 1000;
+
+# Restores a mode configuration from material_mode_config_to_json's document. Returns a
+# pointer, GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing
+# member, one of the wrong type, a pattern that is no MODE_PATTERN_*, or a mode count below 0
+# or past GARJAN_MAX_LOADED_MODES, or GARJAN_ERR_ALLOCATION.
+#must_use
+fn material_mode_config_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[24];    # pattern, mode_count, damping_factor
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "pattern", wp));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "mode_count", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "damping_factor", wp + 16));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (garjan_enum_invalid(load64(wp), MODE_PATTERN_DAMPED) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var count = load64(wp + 8);
+    if (count < 0 || count > GARJAN_MAX_LOADED_MODES) { return GARJAN_ERR_INVALID_PARAMETER; }
+    return material_mode_config_new(load64(wp), count, load64(wp + 16));
 }
 
 # Modal synthesis configuration for a material.

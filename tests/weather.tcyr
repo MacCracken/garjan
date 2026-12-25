@@ -11,6 +11,27 @@ include "src/aero.cyr"
 include "src/creature.cyr"
 include "src/weather.cyr"
 
+# Returns the index of the first sample of `v` that is not 0, or -1.
+fn first_sound(v) {
+    var i = 0;
+    while (i < vec_len(v)) {
+        if (vec_get(v, i) != 0) { return i; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+# Returns a thunder document as 2.8.0 wrote it, without its "dsp", with `more` added at the end.
+fn thunder_doc(more) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"distance_m\":600.0,\"sample_rate\":44100.0,\"sample_position\":0,");
+    str_builder_add_cstr(sb, "\"rng_state\":12345,\"rng_inc\":2675,\"dcb_x_prev\":0.0,\"dcb_y_prev\":0.0,");
+    str_builder_add_cstr(sb, "\"dcb_r\":0.9985752414269434");
+    str_builder_add_cstr(sb, more);
+    str_builder_add_cstr(sb, "}");
+    return str_data(str_builder_build(sb));
+}
+
 # Runs the parity tests for src/weather.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -91,6 +112,44 @@ fn main() {
     assert(memeq(tj, str_data(str_builder_build(tsb2)), strlen(tj)) == 1, "thunder params json roundtrip idempotent");
     assert_eq(rng_next_u32(Thunder_rng(th2seed)), rng_next_u32(Thunder_rng(th2)), "restored thunder resumes rng");
 
+    test_group("thunder_speed_of_sound");
+    var c343 = f64_from(343);
+    var c300 = f64_from(300);
+    var tc = thunder_new(f64_from(686), f64_from(44100));
+    assert_eq(Thunder_speed_of_sound(tc), c343, "343 m/s unless it is set");
+    assert_eq(first_sound(thunder_synthesize(tc, f64_from(3))), 88200, "686 m is 2 s away at 343 m/s");
+    var tc3 = thunder_new(f64_from(600), f64_from(44100));
+    assert_eq(thunder_set_speed_of_sound(tc3, c300), GARJAN_OK, "300 m/s is taken");
+    assert_eq(first_sound(thunder_synthesize(tc3, f64_from(3))), 88200, "600 m is 2 s away at 300 m/s");
+    var tck = 0;
+    while (tck < 6) {
+        var tcv = 0;                                                  # 0.0
+        if (tck == 1) { tcv = f64_neg(c300); }
+        if (tck == 2) { tcv = GARJAN_POS_INF; }
+        if (tck == 3) { tcv = GARJAN_NEG_INF; }
+        if (tck == 4) { tcv = 0x7FF8000000000000; }                   # NaN
+        if (tck == 5) { tcv = 1 << 63; }                              # -0.0
+        assert_eq(thunder_set_speed_of_sound(tc3, tcv), GARJAN_ERR_INVALID_PARAMETER, "that is no speed");
+        assert_eq(Thunder_speed_of_sound(tc3), c300, "and the one it had stays");
+        tck = tck + 1;
+    }
+
+    test_group("thunder_speed_of_sound in a document");
+    var tcd = thunder_from_json_str(thunder_doc(",\"speed_of_sound\":300.0"));
+    assert(garjan_is_err(tcd) == 0, "a document with a speed loads");
+    assert_eq(Thunder_speed_of_sound(tcd), c300, "with that speed");
+    var tcb = str_builder_new();
+    assert_eq(thunder_to_json(tcd, tcb), GARJAN_OK, "and is written");
+    assert_eq(Thunder_speed_of_sound(thunder_from_json_str(str_data(str_builder_build(tcb)))), c300,
+      "and read back with it");
+    var tco = thunder_from_json_str(thunder_doc(""));
+    assert(garjan_is_err(tco) == 0, "a document from 2.8.0, which has none, loads");
+    assert_eq(Thunder_speed_of_sound(tco), c343, "at 343 m/s, as 2.8.0 played it");
+    assert_eq(thunder_from_json_str(thunder_doc(",\"speed_of_sound\":0.0")), GARJAN_ERR_INVALID_PARAMETER,
+      "a speed of 0 is refused, not read as a missing one");
+    assert_eq(thunder_from_json_str(thunder_doc(",\"speed_of_sound\":-300.0")), GARJAN_ERR_INVALID_PARAMETER,
+      "and so is a negative one");
+
     # -------------------------------------------------------------------
     test_group("wind_new");
     var w = wind_new(f64_from(15), F64_HALF, f64_from(44100));
@@ -134,4 +193,4 @@ fn main() {
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

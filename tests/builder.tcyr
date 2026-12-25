@@ -12,6 +12,38 @@ include "src/footstep.cyr"
 include "src/friction.cyr"
 include "src/builder.cyr"
 
+# Joins a document of a sample rate and one more piece, `rest`, which starts with a comma.
+fn doc_with(sr, rest) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"sample_rate\":");
+    str_builder_add_cstr(sb, sr);
+    str_builder_add_cstr(sb, rest);
+    str_builder_add_cstr(sb, "}");
+    return str_data(str_builder_build(sb));
+}
+
+# Returns `,"key":value` after `head`.
+fn member(head, key, value) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, head);
+    str_builder_add_cstr(sb, ",\"");
+    str_builder_add_cstr(sb, key);
+    str_builder_add_cstr(sb, "\":");
+    str_builder_add_cstr(sb, value);
+    return str_data(str_builder_build(sb));
+}
+
+# Loads a precipitation builder whose document has these four members.
+fn precip_with(sr, precip_type, stone_size, surface) {
+    var rest = member(member(member("", "precip_type", precip_type), "stone_size", stone_size), "surface", surface);
+    return precipitation_builder_from_json_str(doc_with(sr, rest));
+}
+
+# Loads, with `load`, a builder of a sample rate and two ids.
+fn pair_with(load, sr, key_a, a, key_b, b) {
+    return fncall1(load, doc_with(sr, member(member("", key_a, a), key_b, b)));
+}
+
 # Runs the parity tests for src/builder.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -49,7 +81,59 @@ fn main() {
     PrecipitationBuilder_to_json(pb2, sb2);
     assert(memeq(j, str_data(str_builder_build(sb2)), strlen(j)) == 1, "builder json roundtrip");
 
+    test_group("a builder's document loads as it was, and what its build refuses does not");
+    var psb = str_builder_new();
+    assert_eq(precipitation_builder_to_json(pb, psb), GARJAN_OK, "a precipitation builder writes");
+    assert(memeq(str_data(str_builder_build(psb)), j, strlen(j) + 1) == 1, "the derived writer's bytes");
+    var gp = precip_with("44100.0", "2", "2", "7");
+    assert_eq(PrecipitationBuilder_sample_rate(gp), f64_from(44100), "its sample rate is read");
+    assert_eq(PrecipitationBuilder_precip_type(gp), PRECIP_SURFACE_RAIN, "the last precipitation type loads");
+    assert_eq(PrecipitationBuilder_stone_size(gp), STONE_LARGE, "and the last stone size");
+    assert_eq(PrecipitationBuilder_surface(gp), TERRAIN_WET, "and the last surface");
+    assert(garjan_is_err(precipitation_builder_build(gp)) == 0, "and they build");
+    assert_eq(precip_with("0.0", "0", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "a sample rate of 0 is refused");
+    assert_eq(precip_with("44100.0", "3", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "a type past the last is refused");
+    assert_eq(precip_with("44100.0", "0", "3", "0"), GARJAN_ERR_INVALID_PARAMETER, "a stone size too");
+    assert_eq(precip_with("44100.0", "0", "0", "8"), GARJAN_ERR_INVALID_PARAMETER, "and a surface");
+    assert_eq(precip_with("44100.0", "-1", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "and a negative type");
+
+    var fsb = str_builder_new();
+    assert_eq(footstep_builder_to_json(fb, fsb), GARJAN_OK, "a footstep builder writes");
+    assert(str_eq_cstr(str_builder_build(fsb), "{\"sample_rate\":44100.0,\"terrain\":4,\"movement\":1}") == 1,
+      "its three members");
+    var gf = pair_with(&footstep_builder_from_json_str, "44100.0", "terrain", "7", "movement", "3");
+    assert_eq(FootstepBuilder_sample_rate(gf), f64_from(44100), "its sample rate is read");
+    assert_eq(FootstepBuilder_terrain(gf), TERRAIN_WET, "the last terrain loads");
+    assert_eq(FootstepBuilder_movement(gf), MOVEMENT_JUMP_LAND, "and the last movement");
+    assert(garjan_is_err(footstep_builder_build(gf)) == 0, "and they build");
+    assert_eq(pair_with(&footstep_builder_from_json_str, "0.5", "terrain", "0", "movement", "0"),
+      GARJAN_ERR_INVALID_PARAMETER, "a sample rate below 1 Hz is refused");
+    assert_eq(pair_with(&footstep_builder_from_json_str, "44100.0", "terrain", "8", "movement", "0"),
+      GARJAN_ERR_INVALID_PARAMETER, "a terrain past the last is refused");
+    assert_eq(pair_with(&footstep_builder_from_json_str, "44100.0", "terrain", "0", "movement", "4"),
+      GARJAN_ERR_INVALID_PARAMETER, "and a movement");
+    assert_eq(pair_with(&footstep_builder_from_json_str, "44100.0", "terrain", "18446744073709551616", "movement", "0"),
+      GARJAN_ERR_INVALID_PARAMETER, "a terrain of 2^64 is refused, not read as 0");
+    assert_eq(pair_with(&footstep_builder_from_json_str, "44100.0", "terrain", "0", "movement", "1.5"),
+      GARJAN_ERR_INVALID_PARAMETER, "and a movement of 1.5, not read as 1");
+
+    var rsb = str_builder_new();
+    assert_eq(friction_builder_to_json(frb, rsb), GARJAN_OK, "a friction builder writes");
+    assert(str_eq_cstr(str_builder_build(rsb), "{\"sample_rate\":44100.0,\"friction_type\":2,\"surface\":0}") == 1,
+      "its three members");
+    var gr = pair_with(&friction_builder_from_json_str, "44100.0", "friction_type", "2", "surface", "9");
+    assert_eq(FrictionBuilder_sample_rate(gr), f64_from(44100), "its sample rate is read");
+    assert_eq(FrictionBuilder_friction_type(gr), FRICTION_GRIND, "the last friction type loads");
+    assert_eq(FrictionBuilder_surface(gr), MATERIAL_CERAMIC, "and the last surface");
+    assert(garjan_is_err(friction_builder_build(gr)) == 0, "and they build");
+    assert_eq(pair_with(&friction_builder_from_json_str, "1e9", "friction_type", "0", "surface", "0"),
+      GARJAN_ERR_INVALID_PARAMETER, "a sample rate past 768 kHz is refused");
+    assert_eq(pair_with(&friction_builder_from_json_str, "44100.0", "friction_type", "3", "surface", "0"),
+      GARJAN_ERR_INVALID_PARAMETER, "a friction type past the last is refused");
+    assert_eq(pair_with(&friction_builder_from_json_str, "44100.0", "friction_type", "0", "surface", "10"),
+      GARJAN_ERR_INVALID_PARAMETER, "and a surface");
+
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

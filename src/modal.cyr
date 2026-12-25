@@ -39,6 +39,38 @@ fn modal_modespec_new(frequency, amplitude, decay) {
     return s;
 }
 
+# Serializes one mode into str_builder `sb` as {"frequency":..,"amplitude":..,"decay":..}.
+# Returns GARJAN_OK, or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn modal_modespec_to_json(s, sb) {
+    if (ModeSpec_to_json_a(_sb_owner(sb), s, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Reads one mode from JSON object `obj` into a new ModeSpec. Returns it,
+# GARJAN_ERR_INVALID_PARAMETER for a member that is missing or not a finite number, or
+# GARJAN_ERR_ALLOCATION.
+#must_use
+fn _modal_modespec_from_node(obj) {
+    var w[24];    # frequency, amplitude, decay
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(obj, "frequency", wp));
+    bad = bad + garjan_is_err(garjan_json_read_f64(obj, "amplitude", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_f64(obj, "decay", wp + 16));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    return modal_modespec_new(load64(wp), load64(wp + 8), load64(wp + 16));
+}
+
+# Restores one mode from modal_modespec_to_json's document. Returns what
+# _modal_modespec_from_node returns, and refuses a document garjan_json_open refuses.
+#must_use
+fn modal_modespec_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    return _modal_modespec_from_node(root);
+}
+
 # Free-free beam mode ratios (B_k/B_1)^2, k = 1..16. Values as num/1000.
 #must_use
 fn modal_beam_ratio(k) {
@@ -78,19 +110,20 @@ fn modal_bank_new(specs, sample_rate) {
     var neg6908 = f64_neg(f64_div(f64_from(6908), f64_from(1000)));  # -6.908
     var radius_cap = f64_div(f64_from(9999), f64_from(10000));    # 0.9999
 
-    var state_re = vec_new();
-    var state_im = vec_new();
-    var coeff_re = vec_new();
-    var coeff_im = vec_new();
-    var amplitude = vec_new();
-    var frequency = vec_new();
-    var decay = vec_new();
+    # Each vec starts with room for every mode, so no push below grows one.
+    var n = vec_len(specs);
+    var state_re = vec_with_capacity(n);
+    var state_im = vec_with_capacity(n);
+    var coeff_re = vec_with_capacity(n);
+    var coeff_im = vec_with_capacity(n);
+    var amplitude = vec_with_capacity(n);
+    var frequency = vec_with_capacity(n);
+    var decay = vec_with_capacity(n);
     if (state_re == 0 || state_im == 0 || coeff_re == 0 || coeff_im == 0 || amplitude == 0) {
         return GARJAN_ERR_ALLOCATION;
     }
     if (frequency == 0 || decay == 0) { return GARJAN_ERR_ALLOCATION; }
 
-    var n = vec_len(specs);
     var i = 0;
     while (i < n) {
         var spec = vec_get(specs, i);
@@ -161,7 +194,8 @@ fn modal_bank_process_sample(self, excitation) {
     return out;
 }
 
-# Process a block: output[i] = process_sample(excitation[i]) for min(len) samples.
+# Process a block: output[i] = process_sample(excitation[i]) for min(len) samples. `output`
+# may be `excitation` itself, because each sample is read before it is written over.
 fn modal_bank_process_block(self, excitation, output) {
     var len = vec_len(excitation);
     var olen = vec_len(output);
@@ -246,7 +280,8 @@ fn generate_modes(props, pattern, count, damping_factor) {
         decay = f64_max(decay, decay_floor);
         var ga_spec1 = modal_modespec_new(freq, amplitude, decay);
         if (garjan_is_err(ga_spec1) == 1) { return ga_spec1; }
-        vec_push(out, ga_spec1);
+        var pushed = garjan_vec_push(out, ga_spec1);
+        if (garjan_is_err(pushed) == 1) { return pushed; }
         k = k + 1;
     }
     return out;
@@ -369,7 +404,8 @@ struct ModalBankParams {
 # Serializes a modal bank into str_builder `sb`:
 #   {"sample_rate":..,"modes":[{"frequency":..,"amplitude":..,"decay":..},..],"dsp":{"mb":[..]}}
 # One mode per surviving resonator, then its live state as raw bit patterns, re then im per
-# mode, the form a host synth's "dsp" carries. Returns GARJAN_OK or a negative code.
+# mode, the form a host synth's "dsp" carries. Returns GARJAN_OK or a negative code; after
+# one, `sb` may hold part of the document.
 #must_use
 fn modal_bank_to_json(self, sb) {
     var p = garjan_alloc(sizeof(ModalBankParams));
@@ -377,9 +413,9 @@ fn modal_bank_to_json(self, sb) {
     ModalBankParams_set_sample_rate(p, ModalBank_sample_rate(self));
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = ModalBankParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
-    # The live state first, so a refused allocation leaves `sb` untouched.
+    var pe = ModalBankParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
+    # The live state first, so nothing of it is written if it cannot be built.
     var dsp = bayan_json_v_obj_new();
     var de = garjan_dsp_put(dsp, "mb", garjan_state_modal(self));
     if (garjan_is_err(de) == 1) { return de; }
@@ -395,17 +431,21 @@ fn modal_bank_to_json(self, sb) {
     var n = vec_len(amp);
     var i = 0;
     while (i < n) {
-        if (i > 0) { str_builder_add_cstr(sb, ","); }
+        if (i > 0) {
+            if (garjan_is_err(garjan_sb_cstr(sb, ",")) == 1) { return GARJAN_ERR_ALLOCATION; }
+        }
         ModeSpec_set_frequency(&ms, vec_get(freq, i));
         ModeSpec_set_amplitude(&ms, vec_get(amp, i));
         ModeSpec_set_decay(&ms, vec_get(dec, i));
-        var me = ModeSpec_to_json(&ms, sb);
+        var me = modal_modespec_to_json(&ms, sb);
         if (garjan_is_err(me) == 1) { return me; }
         i = i + 1;
     }
-    str_builder_add_cstr(sb, "],\"dsp\":");
-    str_builder_add(sb, body);
-    str_builder_add_cstr(sb, "}");
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, "],\"dsp\":"));
+    bad = bad + garjan_is_err(garjan_sb_str(sb, body));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, "}"));
+    if (bad > 0) { return GARJAN_ERR_ALLOCATION; }
     return GARJAN_OK;
 }
 
@@ -420,26 +460,20 @@ fn modal_bank_to_json(self, sb) {
 fn modal_bank_from_json_str(json) {
     var dsp = garjan_json_open(json);    # also refuses a "modes" that is not an array
     if (garjan_is_err(dsp) == 1) { return dsp; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
-    var w[24];    # sample_rate, then one mode's frequency, amplitude, decay
-    var wp = &w;
-    if (garjan_is_err(garjan_json_read_f64(root, "sample_rate", wp)) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var sr = load64(wp);
+    var root = garjan_json_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[8];
+    if (garjan_is_err(garjan_json_read_f64(root, "sample_rate", &w)) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var sr = load64(&w);
     var arr = garjan_json_get(root, "modes");
     if (arr == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
     var n = bayan_json_v_arr_len(arr);
 
-    var specs = vec_new();
+    var specs = vec_with_capacity(n);    # room for every mode: no push below grows it
     if (specs == 0) { return GARJAN_ERR_ALLOCATION; }
     var i = 0;
     while (i < n) {
-        var node = bayan_json_v_arr_get(arr, i);
-        var bad = 0;
-        bad = bad + garjan_is_err(garjan_json_read_f64(node, "frequency", wp));
-        bad = bad + garjan_is_err(garjan_json_read_f64(node, "amplitude", wp + 8));
-        bad = bad + garjan_is_err(garjan_json_read_f64(node, "decay", wp + 16));
-        if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
-        var spec = modal_modespec_new(load64(wp), load64(wp + 8), load64(wp + 16));
+        var spec = _modal_modespec_from_node(bayan_json_v_arr_get(arr, i));
         if (garjan_is_err(spec) == 1) { return spec; }
         vec_push(specs, spec);
         i = i + 1;
@@ -479,7 +513,7 @@ struct ExciterParams {
 
 # Serializes an exciter into str_builder `sb` as one flat object: its type, duration,
 # amplitude, position, active flag, and its Rng's state and increment. Returns GARJAN_OK or
-# a negative code.
+# a negative code; after one, `sb` may hold part of the object.
 #must_use
 fn exciter_to_json(self, sb) {
     var p = garjan_alloc(sizeof(ExciterParams));
@@ -492,7 +526,8 @@ fn exciter_to_json(self, sb) {
     var rng = Exciter_rng(self);
     ExciterParams_set_rng_state(p, Rng_state(rng));
     ExciterParams_set_rng_inc(p, Rng_inc(rng));
-    return ExciterParams_to_json(p, sb);
+    if (ExciterParams_to_json_a(_sb_owner(sb), p, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
 }
 
 # Restores an exciter from exciter_to_json's document. Returns a pointer, or
@@ -502,9 +537,8 @@ fn exciter_to_json(self, sb) {
 # or GARJAN_ERR_ALLOCATION.
 #must_use
 fn exciter_from_json_str(json) {
-    var chk = garjan_json_open(json);
-    if (garjan_is_err(chk) == 1) { return chk; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     var w[56];    # the seven members, in ExciterParams order
     var wp = &w;
     var bad = 0;

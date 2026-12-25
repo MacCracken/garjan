@@ -100,3 +100,22 @@ Rejected alternatives:
   ```
 
   `tests/error.tcyr` pins the wrapper's own behavior.
+- **Since 2.9.0 the rule covers what grows, not only what is new.** The stdlib's plain
+  appends (`vec_push`, `str_builder_add*`, the derived `T_to_json`,
+  `bayan_json_v_arr_push`) end the process when a grow is refused, so a `*_to_json` that
+  ran out of memory took its host with it. garjan uses their `_a` forms, through
+  `garjan_vec_push` and `garjan_sb_*`, or asks for a vec's whole room first and then
+  pushes. A writer that returns a negative code may leave part of a document in the
+  caller's builder. `tests/allocation.tcyr` refuses every allocation of 38 kinds of
+  object, in turn, and expects `GARJAN_ERR_ALLOCATION` each time.
+- **The derived codecs under a struct's own name are outside the rule.**
+  `#derive(Serialize)` generates `Rng_to_json` and `Rng_from_json_str`. They are the
+  compiler's, and they cannot report a refusal: the first ends the process, the second
+  answers 0, which is `GARJAN_OK`. Ten public types had nothing else through 2.8.0. Since
+  2.9.0 each has a codec of garjan's own under its constructor's prefix, `rng_to_json` and
+  `rng_from_json_str` for `Rng`, which holds to this decision and to
+  [ADR-0010](0010-a-document-restores-only-states-the-api-can-produce.md). The derived ones
+  stay until a major version, because removing them would break a caller.
+- **Arena lifetime is the caller's since cyrius 6.7.19.** `alloc_push` routes everything a
+  synth allocates to an arena of the caller's, which that caller can reset. See the
+  [integration guide](../development/integration-guide.md).

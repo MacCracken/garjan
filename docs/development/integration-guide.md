@@ -33,8 +33,8 @@ fn main() {
 
 ## Real-Time Audio Callback
 
-Use `process_block` on the audio thread. It performs no allocation, so it is
-safe in a callback:
+Use `process_block` on the audio thread. It performs no allocation, however long the
+block, so it is safe in a callback. The setters and triggers allocate nothing either:
 
 ```cyrius
 # Called ~86 times/sec at 44.1 kHz with 512-sample blocks.
@@ -53,8 +53,34 @@ fn audio_callback(wind, rain, scratch, output) {
 }
 ```
 
-Allocate `scratch` **once**, outside the callback. The arena never frees, so an
+Allocate `scratch` **once**, outside the callback. The global heap never frees, so an
 allocation on the audio thread accumulates for the life of the process.
+
+## Building and dropping synths
+
+Nothing garjan allocates is freed on its own. A program that builds synths in a loop
+gives them an arena, and resets the arena when it is done with them (cyrius 6.7.19 or
+later):
+
+```cyrius
+var scene = arena_allocator_growable(1 << 20);   # once
+
+if (alloc_push(scene) == 0) {             # from here every allocation is the arena's
+    var rain = rain_new(RAIN_INTENSITY_HEAVY, f64_from(44100));
+    # ... render it, save it ...
+    alloc_pop();                          # and from here the global heap's again
+}
+reset_via(scene);                         # rain, its buffers and its documents are gone
+```
+
+garjan keeps no pointer of its own between calls, so nothing outlives the reset but what
+you hold. Copy a rendered buffer or a document you want to keep before it, to memory from
+outside the scope. A second arena beside the first keeps two scenes apart. A synth built
+outside the scope can be played inside it, since playing it allocates nothing. (Through
+2.8.0 an impact given a block longer than its own sound did.)
+
+The scope belongs to the whole process, and once a thread has been started `alloc_push`
+refuses and nothing routes. Such a program builds its synths once, or before the threads.
 
 ## Error handling
 
@@ -66,12 +92,38 @@ code. Check with `garjan_is_err` and name it with `garjan_err_name`:
 | `GARJAN_ERR_INVALID_PARAMETER` (-1) | bad sample rate, duration, enum id, or size |
 | `GARJAN_ERR_SYNTHESIS_FAILED` (-2) | a naad backend component rejected its params |
 | `GARJAN_ERR_COMPUTATION` (-3) | a numeric computation went invalid |
-| `GARJAN_ERR_ALLOCATION` (-4) | heap exhausted ([ADR-0005](../adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)) |
+| `GARJAN_ERR_ALLOCATION` (-4) | out of memory ([ADR-0005](../adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)) |
+
+A `*_to_json` that returns a negative code may have written part of a document. Discard
+the builder. The functions a derive makes under a struct's own name report none of these
+codes ([Persistence](#persistence)).
 
 Accepted input ranges: sample rate 1 Hz–768 kHz, duration ≤ 600 s, buffer
 ≤ 44.1 M samples, and enum ids strictly within their variant range
 ([ADR-0007](../adr/0007-bounded-duration-and-sample-rate.md),
 [ADR-0006](../adr/0006-out-of-range-enum-ids-are-rejected.md)).
+
+## Physical units
+
+`bridge.cyr` turns the numbers a weather or physics library has into garjan's
+parameters. Two of its answers are worth a word.
+
+- **`bridge_rain_intensity_from_rate`** answers a `RAIN_INTENSITY_*` id, or
+  `BRIDGE_NO_RAIN` when the rate is not above 0. A NaN is not, so a missing rate is
+  silence ([ADR-0015](../adr/0015-a-nan-rain-rate-means-no-rain.md)). Test for
+  `BRIDGE_NO_RAIN` before you call `rain_new`.
+- **`bridge_thunder_distance_from_flash`** counts the distance at the speed of sound for
+  the temperature you give it, and a thunder waits at 343 m/s unless you say otherwise.
+  Give it the same air, before its first block, and it sounds as long after the flash as
+  was counted ([ADR-0016](../adr/0016-thunder-carries-its-speed-of-sound.md)):
+
+```cyrius
+# A flash 5 s before its thunder, at 0 degrees C
+var th = thunder_new(bridge_thunder_distance_from_flash(f64_from(5), 0), f64_from(44100));
+if (garjan_is_err(th) == 1) { return th; }
+var e = thunder_set_speed_of_sound(th, bridge_speed_of_sound(0));   # refuses NaN, Inf and 0
+if (garjan_is_err(e) == 1) { return e; }
+```
 
 ## Persistence
 
@@ -90,6 +142,36 @@ A `ModalBank` or `Exciter` you drive yourself saves the same way, through
 `exciter_from_json_str` (since 2.8.0, [ADR-0013](../adr/0013-modal-bank-and-exciter-serialize-standalone.md)).
 None of these documents is the Rust crate's format
 ([ADR-0014](../adr/0014-garjan-documents-are-not-rust-old-documents.md)).
+
+The small types have codecs of the same kind since 2.9.0. Each loader refuses a missing
+member, a number of the wrong kind and an id out of range:
+
+| Type | Codec |
+|---|---|
+| `Rng` | `rng_to_json`, `rng_from_json_str` |
+| `GarjanDcBlocker` | `garjan_dcblocker_to_json`, `garjan_dcblocker_from_json_str` |
+| `MaterialProperties` | `material_properties_to_json`, `material_properties_from_json_str` |
+| `MaterialModeConfig` | `material_mode_config_to_json`, `material_mode_config_from_json_str`, at most 1,000 modes |
+| `ModeSpec` | `modal_modespec_to_json`, `modal_modespec_from_json_str` |
+| `VoiceSlot` | `voice_slot_to_json`, `voice_slot_from_json_str` |
+| `PrecipitationBuilder` | `precipitation_builder_to_json`, `precipitation_builder_from_json_str` |
+| `FootstepBuilder` | `footstep_builder_to_json`, `footstep_builder_from_json_str` |
+| `FrictionBuilder` | `friction_builder_to_json`, `friction_builder_from_json_str` |
+| `PrecipitationParticle` | `precipitation_particle_to_json`, `precipitation_particle_from_json_str` |
+
+**Do not use the functions a derive makes under a struct's own name**, `Rng_to_json` and
+`Rng_from_json_str` for one. They are there for each type of the table and for
+`FireEmitter`, and were the only codec of the table's types through 2.8.0. They write the
+same bytes and report nothing:
+
+- a save that runs out of memory ends the process;
+- a load that runs out of memory, or is given text that is no JSON object, answers 0, which
+  `garjan_is_err` takes for a pointer;
+- a load checks no value: it takes a missing member as 0, 1.5 in an integer field as 1, and
+  an id of 2^64 as id 0.
+
+They stay because removing them would break a caller that has them. To move such a caller,
+change the name and check the answer.
 
 ## Visualization data for soorat
 

@@ -6,6 +6,17 @@ include "src/rng.cyr"
 include "src/material.cyr"
 include "src/modal.cyr"
 
+# Loads a mode configuration whose document has `pattern` and `count` as those members.
+fn config_with(pattern, count) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"pattern\":");
+    str_builder_add_cstr(sb, pattern);
+    str_builder_add_cstr(sb, ",\"mode_count\":");
+    str_builder_add_cstr(sb, count);
+    str_builder_add_cstr(sb, ",\"damping_factor\":0.5}");
+    return material_mode_config_from_json_str(str_data(str_builder_build(sb)));
+}
+
 # Runs the parity tests for src/material.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -37,7 +48,34 @@ fn main() {
     MaterialProperties_to_json(m2, sb2);
     assert(memeq(j, str_data(str_builder_build(sb2)), strlen(j)) == 1, "MaterialProperties roundtrip");
 
+    test_group("material codecs report what they refuse");
+    var gsb = str_builder_new();
+    assert_eq(material_properties_to_json(m, gsb), GARJAN_OK, "properties write");
+    assert(memeq(str_data(str_builder_build(gsb)), j, strlen(j) + 1) == 1, "the derived writer's bytes");
+    var gm = material_properties_from_json_str(
+      "{\"resonance\":1.5,\"bandwidth\":2.5,\"decay\":3.5,\"brightness\":4.5,\"transient\":5.5}");
+    assert_eq(MaterialProperties_resonance(gm), garjan_frac(3, 2), "resonance is read");
+    assert_eq(MaterialProperties_bandwidth(gm), garjan_frac(5, 2), "bandwidth is read");
+    assert_eq(MaterialProperties_decay(gm), garjan_frac(7, 2), "decay is read");
+    assert_eq(MaterialProperties_brightness(gm), garjan_frac(9, 2), "brightness is read");
+    assert_eq(MaterialProperties_transient(gm), garjan_frac(11, 2), "transient is read");
+    var csb = str_builder_new();
+    var wc = material_mode_config_new(3, 7, F64_HALF);
+    assert_eq(material_mode_config_to_json(wc, csb), GARJAN_OK, "a config writes");
+    assert(str_eq_cstr(str_builder_build(csb), "{\"pattern\":3,\"mode_count\":7,\"damping_factor\":0.5}") == 1,
+      "its three members");
+    var gc = config_with("4", "1000");
+    assert_eq(MaterialModeConfig_pattern(gc), MODE_PATTERN_DAMPED, "the last pattern loads");
+    assert_eq(MaterialModeConfig_mode_count(gc), 1000, "and the most modes");
+    assert_eq(MaterialModeConfig_damping_factor(gc), F64_HALF, "and the damping");
+    assert_eq(MaterialModeConfig_mode_count(config_with("0", "0")), 0, "no modes is a count too");
+    assert_eq(config_with("5", "8"), GARJAN_ERR_INVALID_PARAMETER, "a pattern past the last is refused");
+    assert_eq(config_with("-1", "8"), GARJAN_ERR_INVALID_PARAMETER, "and a negative one");
+    assert_eq(config_with("0", "1001"), GARJAN_ERR_INVALID_PARAMETER, "a count past the bound is refused");
+    assert_eq(config_with("0", "9223372036854775807"), GARJAN_ERR_INVALID_PARAMETER, "the largest i64 too");
+    assert_eq(config_with("0", "-1"), GARJAN_ERR_INVALID_PARAMETER, "and a negative one");
+
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

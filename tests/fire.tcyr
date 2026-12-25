@@ -123,4 +123,4 @@ fn main() {
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

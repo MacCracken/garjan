@@ -13,7 +13,7 @@
 #   - Rust's constructors cannot fail. Here a negative count or grid size, a field
 #     past GARJAN_MAX_FIELD_POINTS and a refused allocation return a negative
 #     GARJAN_* code (ADR-0005, ADR-0007). Non-finite inputs pass through, as in Rust
-#     and bridge.cyr.
+#     and most of bridge.cyr (ADR-0015 has the exceptions).
 #   - The JSON shape follows the flattened fields, not Rust's arrays. A loader
 #     refuses a missing member, and a wind field whose nx * nz disagrees with its
 #     velocity count, both of which serde accepted.
@@ -138,7 +138,7 @@ fn _soorat_signum(x) {
 #must_use
 fn precipitation_field_rain(count, min_x, min_y, min_z, max_x, max_y, max_z, intensity, wind_x, wind_z) {
     if (count < 0 || count > GARJAN_MAX_FIELD_POINTS) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var particles = vec_new();
+    var particles = vec_with_capacity(count);    # room for all: no push below grows it
     if (particles == 0) { return GARJAN_ERR_ALLOCATION; }
     var dx = f64_sub(max_x, min_x);
     var dy = f64_sub(max_y, min_y);
@@ -257,11 +257,12 @@ fn _wind_field_check_dims(nx, nz) {
     return GARJAN_OK;
 }
 
-# Allocates a WindField with its scalars set and an empty velocity vec. Returns it, or
+# Allocates a WindField with its scalars set and an empty velocity vec, with room for the
+# two components of all nx * nz points, so no push grows it. Returns it, or
 # GARJAN_ERR_ALLOCATION.
 #must_use
 fn _wind_field_alloc(nx, nz, origin_x, origin_y, origin_z, spacing, speed) {
-    var v = vec_new();
+    var v = vec_with_capacity(nx * nz * 2);
     if (v == 0) { return GARJAN_ERR_ALLOCATION; }
     var f = garjan_alloc(sizeof(WindField));
     if (garjan_is_err(f) == 1) { return f; }
@@ -350,10 +351,19 @@ fn wind_field_vz(f, index) {
 
 # ================================================================
 # serde. Each writer emits a derived scalar object, then splices its array in before
-# the closing brace (garjan_emit_array_head). Each loader checks the document with
+# the closing brace (garjan_emit_array_head). One that returns a negative code may leave
+# part of a document in the builder. Each loader checks the document with
 # garjan_json_open, then reads every member from bayan's value tree
 # (garjan_json_read_f64 / _int), refusing any that is missing or not a finite number.
 # ================================================================
+
+# Serializes one particle into str_builder `sb` as one flat object. Returns GARJAN_OK, or
+# GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn precipitation_particle_to_json(p, sb) {
+    if (PrecipitationParticle_to_json_a(_sb_owner(sb), p, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
 
 # Serializes a precipitation field into str_builder `sb`:
 # {"is_snow":..,"intensity":..,"wind_bias_x":..,"wind_bias_z":..,"particles":[{..},..]}.
@@ -368,21 +378,22 @@ fn precipitation_field_to_json(f, sb) {
     PrecipitationFieldParams_set_wind_bias_z(p, PrecipitationField_wind_bias_z(f));
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = PrecipitationFieldParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = PrecipitationFieldParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var oe = garjan_emit_array_head(sb, psb, "particles");
     if (garjan_is_err(oe) == 1) { return oe; }
     var particles = PrecipitationField_particles(f);
     var n = vec_len(particles);
     var i = 0;
     while (i < n) {
-        if (i > 0) { str_builder_add_cstr(sb, ","); }
-        var ee = PrecipitationParticle_to_json(vec_get(particles, i), sb);
+        if (i > 0) {
+            if (garjan_is_err(garjan_sb_cstr(sb, ",")) == 1) { return GARJAN_ERR_ALLOCATION; }
+        }
+        var ee = precipitation_particle_to_json(vec_get(particles, i), sb);
         if (garjan_is_err(ee) == 1) { return ee; }
         i = i + 1;
     }
-    str_builder_add_cstr(sb, "]}");
-    return GARJAN_OK;
+    return garjan_sb_cstr(sb, "]}");
 }
 
 # Reads one particle from JSON object `obj` into a new PrecipitationParticle. Returns it,
@@ -414,15 +425,23 @@ fn _precipitation_particle_from_node(obj) {
     return p;
 }
 
+# Restores one particle from precipitation_particle_to_json's document. Returns what
+# _precipitation_particle_from_node returns, and refuses a document garjan_json_open refuses.
+#must_use
+fn precipitation_particle_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    return _precipitation_particle_from_node(root);
+}
+
 # Restores a precipitation field from precipitation_field_to_json's document. Returns a
 # pointer, GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing
 # or non-finite member, an is_snow other than 0 or 1, or more than GARJAN_MAX_FIELD_POINTS
 # particles, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn precipitation_field_from_json_str(json) {
-    var chk = garjan_json_open(json);
-    if (garjan_is_err(chk) == 1) { return chk; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     var s[32];    # is_snow, intensity, wind_bias_x, wind_bias_z
     var sp = &s;
     var bad = 0;
@@ -438,7 +457,7 @@ fn precipitation_field_from_json_str(json) {
     var n = bayan_json_v_arr_len(arr);
     if (n > GARJAN_MAX_FIELD_POINTS) { return GARJAN_ERR_INVALID_PARAMETER; }
 
-    var particles = vec_new();
+    var particles = vec_with_capacity(n);    # room for all: no push below grows it
     if (particles == 0) { return GARJAN_ERR_ALLOCATION; }
     var i = 0;
     while (i < n) {
@@ -461,7 +480,8 @@ fn precipitation_field_from_json_str(json) {
 # or a negative code.
 #must_use
 fn fire_emitter_to_json(e, sb) {
-    return FireEmitter_to_json(e, sb);
+    if (FireEmitter_to_json_a(_sb_owner(sb), e, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
 }
 
 # Restores a fire emitter from fire_emitter_to_json's document. Returns a pointer,
@@ -469,9 +489,8 @@ fn fire_emitter_to_json(e, sb) {
 # non-finite member, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn fire_emitter_from_json_str(json) {
-    var chk = garjan_json_open(json);
-    if (garjan_is_err(chk) == 1) { return chk; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     var w[64];    # the eight members, in struct order
     var wp = &w;
     var bad = 0;
@@ -513,8 +532,8 @@ fn wind_field_to_json(f, sb) {
     WindFieldParams_set_speed(p, WindField_speed(f));
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = WindFieldParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = WindFieldParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var oe = garjan_emit_array_head(sb, psb, "velocities");
     if (garjan_is_err(oe) == 1) { return oe; }
     var pt[sizeof(WindFieldVelocity)];    # one point at a time: no allocation per point
@@ -522,15 +541,16 @@ fn wind_field_to_json(f, sb) {
     var n = vec_len(v) / 2;
     var i = 0;
     while (i < n) {
-        if (i > 0) { str_builder_add_cstr(sb, ","); }
+        if (i > 0) {
+            if (garjan_is_err(garjan_sb_cstr(sb, ",")) == 1) { return GARJAN_ERR_ALLOCATION; }
+        }
         WindFieldVelocity_set_vx(&pt, vec_get(v, i * 2));
         WindFieldVelocity_set_vz(&pt, vec_get(v, i * 2 + 1));
-        var ee = WindFieldVelocity_to_json(&pt, sb);
-        if (garjan_is_err(ee) == 1) { return ee; }
+        var ee = WindFieldVelocity_to_json_a(_sb_owner(sb), &pt, sb);
+        if (ee < 0) { return GARJAN_ERR_ALLOCATION; }
         i = i + 1;
     }
-    str_builder_add_cstr(sb, "]}");
-    return GARJAN_OK;
+    return garjan_sb_cstr(sb, "]}");
 }
 
 # Restores a wind field from wind_field_to_json's document. Returns a pointer,
@@ -539,9 +559,8 @@ fn wind_field_to_json(f, sb) {
 # nx * nz, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn wind_field_from_json_str(json) {
-    var chk = garjan_json_open(json);
-    if (garjan_is_err(chk) == 1) { return chk; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     var w[56];    # nx, nz, origin_x, origin_y, origin_z, spacing, speed
     var wp = &w;
     var bad = 0;

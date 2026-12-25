@@ -5,6 +5,177 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.0] - 2026-12-25 - Out of memory is an answer
+
+cyrius **6.7.24**, with naad 2.3.6, hisab 3.6.0 and goonj 2.4.0. Running out of memory is
+`GARJAN_ERR_ALLOCATION` from every function garjan writes, where a save used to end the
+process. A long block no longer makes an impact allocate on the audio thread. Ten small
+types that had only the codec a derive makes, which can report nothing, have one of
+garjan's own. The two issues badal's bridge study filed are closed.
+
+**On x86_64 the toolchain and the dependencies move no sample and no document.** All 21
+audio hashes match 2.8.0, and so do the documents, except that a thunder's has one member
+more. **On aarch64 seven of the 21 hashes move**: thunder, rain, cloth, precipitation,
+bubble, footstep and wingflap. No sample behind them moves by more than 1.5e-15, where full
+scale is 1.0. The cause is cyrius's new `f64_exp` for aarch64, see Changed.
+
+**A consumer needs cyrius 6.7.23 or later.** hisab 3.6.0 does not compile on 6.7.22.
+Through 2.8.0 the floor was 6.7.2.
+
+### Added
+
+- **`thunder_set_speed_of_sound(self, speed_ms)`**
+  ([ADR-0016](docs/adr/0016-thunder-carries-its-speed-of-sound.md)): the speed of sound
+  that turns a thunder's distance into its wait. It is 343 m/s, Rust's constant, unless
+  set. A speed that is not finite or not above 0 is refused and leaves the old one. The
+  document carries it as `speed_of_sound`. One without it loads at 343, and 2.8.0 loads one
+  with it and ignores it.
+- **`bridge_speed_of_sound(temperature_celsius)`**, 331.3 + 0.606 T, the formula
+  `bridge_thunder_distance_from_flash` had inside it and now calls.
+- **Codecs for the ten small types**: `rng_to_json` and `rng_from_json_str`, and the same
+  pair for `garjan_dcblocker`, `material_properties`, `material_mode_config`,
+  `modal_modespec`, `voice_slot`, `precipitation_builder`, `footstep_builder`,
+  `friction_builder` and `precipitation_particle`. A writer gives the bytes the derived one
+  gave and reports a refused allocation. A loader refuses a missing member, a number of the
+  wrong kind, and an id, a sample rate, a generator's increment, a DC blocker's coefficient
+  or a slot's member out of its range. A mode configuration may name at most 1,000 modes.
+  - **The derived pair under the struct's own name is still there** (`Rng_to_json`,
+    `Rng_from_json_str`, and `FireEmitter`'s). Out of memory, the save ends the process and
+    the load answers 0, which `garjan_is_err` takes for a pointer. The load checks no value:
+    an id of 2^64 is id 0. Change the name to move a caller to the new pair
+    ([integration guide](docs/development/integration-guide.md#persistence)).
+- **`tests/allocation.tcyr`** refuses every allocation in turn while each of 38 kinds of
+  object is built, rendered, written and loaded: 26,895 refusals. It writes each document
+  into a builder that is refused its growth, at every byte in turn: 53,362 more. It builds,
+  renders, saves and loads each kind 20 times in an arena, and finds nothing left on the
+  global heap and the same document every time. And it plays a short and a long block of
+  each of the 21 synths, through its setters and triggers, and counts no request for memory.
+- **`tests/documents.tcyr`** replaces every integer of each kind's document by 2^64, 2^63,
+  -2^63 - 1, 1.5, 1.0 and -0, and takes each member of the ten small types' documents away,
+  and expects a refusal each time. It also puts white space around every colon, and expects
+  none.
+- **`LICENSE`**, the notice the other GPL-3.0-only repositories carry. The license is the
+  one the manifest and the README always named.
+- [ADR-0015](docs/adr/0015-a-nan-rain-rate-means-no-rain.md) and
+  [ADR-0016](docs/adr/0016-thunder-carries-its-speed-of-sound.md).
+
+### Fixed
+
+- **A flash and its thunder keep their time.** `bridge_thunder_distance_from_flash` counts
+  the distance at the speed of sound for a temperature, and the synth waited at 343 m/s
+  whatever the temperature, so a thunder 5 s after its flash sounded after 4.83 s at 0 °C
+  and 4.65 s at -20 °C. With `thunder_set_speed_of_sound` it sounds within a sample of the
+  5 s, and of 15 s, at -20, 0, 20 and 35 °C.
+- **`bridge_rain_intensity_from_rate` answers a NaN with `BRIDGE_NO_RAIN`**, not
+  `RAIN_INTENSITY_TORRENTIAL` ([ADR-0015](docs/adr/0015-a-nan-rain-rate-means-no-rain.md)).
+  `rust-old` has the same fault. Every other rate gives what it gave.
+- **`impact_process_block` allocates nothing, however long the block.** An impact kept its
+  excitation in a buffer as long as its material's whole sound, and a longer block grew it:
+  more than 3,087 samples of fabric at 44.1 kHz, or 6,615 of stone. The README said no
+  `process_block` allocates, but the tests played short blocks. For a caller who builds a
+  scene in an arena it was worse than growth. An impact from outside the arena, played
+  inside it, moved its buffer there, and after the reset it wrote over whatever the arena
+  held next. The excitation is now built in the caller's block, and the modal bank runs over
+  it in place. The repair moves no sample: on x86_64, 156 impacts, of every material and type
+  at four rates from 8 to 192 kHz, render the same bits as 2.8.0 in blocks of 0 to 150,000
+  samples. An impact is smaller too: 1,192 bytes for metal at 44.1 kHz, where 2.8.0's took
+  1,078,120.
+- **A refused allocation is an error code.** Of the 25,666 refusals the same sweep makes in
+  the 2.8.0 source, built with 6.7.24, 448 ended the process, 174 were reported as success
+  and 20,598 as some other error. That is without the ten small types, whose derived codecs
+  are described above. Now all 26,895 are `GARJAN_ERR_ALLOCATION`. The writers, the modal
+  bank, the fields and the voice pool use the stdlib forms that report a refused grow, or
+  take a vec's whole room first. A refused filter or LFO in naad is reported as an
+  allocation failure too. A `*_to_json` that fails may leave part of a document in the
+  caller's builder, so discard the builder.
+- **A document with a tab or a line break beside a colon loads as it is written.** 2.8.0
+  read an integer behind one as 0. So it refused the documents of all 21 synths when every
+  colon had one, and with a tab before a single integer it loaded some with that integer 0.
+  The toolchain's derived reader skips both now. A document with a space after the colon
+  always loaded, indented or not.
+- `docs/examples/weather_scene.cyr` and `forest_ambience.cyr` no longer print a NUL byte
+  after `peak =` and `rms =`: they gave `print` a length of 10 for 9 characters.
+
+### Changed
+
+- **On aarch64 some samples move, by rounding.** Since cyrius 6.7.21 `f64_exp`, which
+  garjan's envelopes and modes call, is another algorithm there: a table-driven one, where
+  it was fdlibm's. x86_64 does not use it. 2.8.0 on its own pins against 2.9.0, on aarch64
+  Linux under qemu, in samples where full scale is 1.0:
+  - At the settings of `scripts/audio-hash.cyr`, 12,288 samples of each synth, the seven
+    synths named above move. Precipitation moves most, by at most 1.5e-15, and the other
+    six by at most 3.4e-16.
+  - Over 287 longer renders at 44.1 kHz, of every type of each synth for 3 to 15 seconds,
+    seven more move: surf, water, foliage, friction, impact, underwater and creak. The
+    largest difference is 4.2e-14, in three seconds of a hail whose peak is 8.7, and none is
+    over 4.8e-15 of its own render's peak. In hail it grows with the length: ten seconds of
+    large hail reach 8.6e-14, 6.9e-15 of their peak. For scale, a 24-bit step is 1.2e-7. Fire,
+    wind, texture, rolling, whoosh, insect and whistle do not move in any of them.
+  - A document saved after such a render can hold a state that moved with it.
+  - `f64_exp` is the whole cause. With the old one put back, 2.9.0 gives 2.8.0's samples and
+    documents in all of these renders, a thunder's new member aside.
+  - The new `f64_exp` is the more accurate one. Of 241 arguments from -12 to 0, the
+    old one rounded 19 the wrong way and the new one rounds 1. And 17 of the 21 hashes now
+    equal x86_64's, where 14 did.
+- **garjan's loaders refuse a number that is not an i64 integer in every integer field**,
+  and in the state arrays under `"dsp"`. No garjan writer writes one, so no saved document
+  is affected.
+  - A fraction or a float, `1.5` or `1.0`: 2.8.0 took its whole part in the enum ids, the
+    generator words, the state arrays and a voice slot's members. In a voice slot it also
+    read anything that is no number, such as a string, `true` or `null`, as 0.
+  - `-0`, which 2.8.0 took as 0 in all of those and the other integer fields. The parser
+    reads it as the float -0.0 since bayan 1.11.2, as serde_json does. In an f64 field, the
+    three field types, the modal bank and the exciter now keep its sign, which 2.8.0
+    dropped.
+  - An integer past i64 is still refused. The parser did that until bayan 1.11.2, which
+    reads such numbers, and the derived reader would then load an enum id of 2^64 as id 0.
+  - In an f64 field, an integer of 2^63 or more, or below -2^63, is now read as the nearest
+    double, and then has to pass the field's own checks. 2.8.0 refused the document.
+- `1e999` under `"dsp"` or in a voice slot is refused by the parser, with the document.
+  2.8.0 read it as the largest i64 and refused it only where that is no valid state.
+- `Impact_excitation_buf` and `Impact_set_excitation_buf`, the accessors the derive made for
+  an impact's buffer, are gone with the buffer. The field was private in Rust.
+- **`garjan_vec_zeros` no longer writes `lib/vec.cyr`'s header.** It hands its buffer to
+  `vec_from_buf`, so the stdlib may change a vec's layout.
+- `lib/unicode/` left `lib/`: nothing requires it at 6.7.24.
+- The integration guide shows how to build and drop synths in an arena (`alloc_push`), and
+  how to use the two bridges above.
+- The workflows download the installer to a file and then run it. In `curl … | sh` a failed
+  download is an empty script, which succeeds.
+- The suites, the harnesses, the smoke program and the guides' examples end with
+  `syscall(SYS_EXIT, …)`, not a literal 60, which is exit on x86_64 Linux only.
+- `cyrius fuzz` drives the new setter, both bridges and the ten new loaders: 37 entry
+  points, 27 f64 slots, 29,617 cases, up from 27,611.
+
+### Verified
+
+- 37 suites, 2,534 assertions, up from 35 and 1,149, and `cyrius fuzz` passes. Edits
+  that take out or turn round a new check or step, one at a time, each make a suite fail:
+  163 in the ten new codecs, 6 in the impact repair, and 65 elsewhere, made before that
+  repair. The checks that all 21 synths repeat were edited in all of them at once.
+- On x86_64 all 21 audio hashes match 2.8.0's, built with its own pins. On aarch64, under
+  qemu, 14 do, and Changed says why the other seven do not. The 2.8.0 source on the new pins
+  gives all 21 of 2.9.0's there.
+- On x86_64, 2.8.0's fuzz harness ran on both trees with a hash of everything each case
+  renders and writes. Except for thunder, whose documents have the new member, every case
+  gets the same verdict and the same output, but for the numbers named under Changed. A
+  thunder document from 2.9.0 loads in 2.8.0 and plays at 343 m/s.
+- On x86_64, 1,046 numbers in the documents of 28 kinds of object were each replaced by 48
+  spellings, `-0`, `1.0`, 2^64, `01`, `null` and a tab before a 1 among them. 2.8.0 and
+  2.9.0 give all 50,208 the same verdict and write the same document back, except
+  where Fixed and Changed say otherwise. A thunder's new member was left out of the
+  comparison.
+- **The new pins cut the work by almost half**: the 26 benchmarks take 32% to 53% fewer CPU
+  cycles than 2.8.0 on its own pins, median -44%, and the median op 47% fewer instructions.
+  The 2.8.0 source on the new pins runs the same number to 0.3%, but for the three impacts,
+  which run 2% to 5% fewer in 2.9.0. So the repairs above cost a render nothing. See
+  [`BENCHMARKS.md`](BENCHMARKS.md).
+- A copy of dhvani 2.11.3 with its pins moved to the ones above takes this bundle with no
+  change to its source: it builds with no undefined function and no duplicate garjan
+  symbol, and its seven suites that reach garjan pass.
+- The smoke program passes on aarch64 under qemu. It builds for agnos and Windows, and was
+  not run there.
+
 ## [2.8.0] - The last two codecs
 
 `ModalBank` and `Exciter` serialize on their own, as they did in Rust, which closes the

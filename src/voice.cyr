@@ -4,7 +4,7 @@
 # types -> f64/i64. Option<usize> (allocate) -> VOICE_NONE (-1) sentinel.
 # VoiceSlot derives Serialize (all-scalar). VoicePool holds a Vec<VoiceSlot>,
 # which #derive(Serialize) cannot express -- its JSON codec is hand-rolled in
-# the serde test pass. Standalone (stdlib alloc/vec only).
+# the serde test pass. Requires: error.cyr (codes, the JSON read helpers).
 
 var VOICE_NONE = (0 - 1);   # Option<usize>::None
 
@@ -37,6 +37,55 @@ fn voice_slot_new() {
     return s;
 }
 
+# Sets slot `s` from the four words at `w`: active, priority, age, tag. Returns GARJAN_OK, or
+# GARJAN_ERR_INVALID_PARAMETER for a value Rust's bool, u8, u64 or u32 cannot hold, which
+# serde refused.
+fn _voice_slot_restore(s, w) {
+    var active = load64(w);
+    var priority = load64(w + 8);
+    var age = load64(w + 16);
+    var tag = load64(w + 24);
+    if (active != 0 && active != 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (priority < 0 || priority > 255) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (age < 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (tag < 0 || tag > 0xFFFFFFFF) { return GARJAN_ERR_INVALID_PARAMETER; }
+    VoiceSlot_set_active(s, active);
+    VoiceSlot_set_priority(s, priority);
+    VoiceSlot_set_age(s, age);
+    VoiceSlot_set_tag(s, tag);
+    return GARJAN_OK;
+}
+
+# Serializes one slot into str_builder `sb` as {"active":..,"priority":..,"age":..,"tag":..}.
+# Returns GARJAN_OK, or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn voice_slot_to_json(s, sb) {
+    if (VoiceSlot_to_json_a(_sb_owner(sb), s, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores one slot from voice_slot_to_json's document. Returns a pointer,
+# GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing member, one
+# that is no i64 integer, or a value _voice_slot_restore refuses, or GARJAN_ERR_ALLOCATION.
+#must_use
+fn voice_slot_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[32];    # active, priority, age, tag
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "active", wp));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "priority", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "age", wp + 16));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "tag", wp + 24));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var s = voice_slot_new();
+    if (garjan_is_err(s) == 1) { return s; }
+    var re = _voice_slot_restore(s, wp);
+    if (garjan_is_err(re) == 1) { return re; }
+    return s;
+}
+
 # VoicePool -- fixed pool of slots + steal policy.
 #derive(accessors)
 struct VoicePool { slots; steal_policy; max_voices; }
@@ -48,7 +97,7 @@ fn voice_pool_new(max_voices_arg, steal_policy) {
     if (garjan_enum_invalid(steal_policy, STEAL_NONE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var max_voices = max_voices_arg;
     if (max_voices < 1) { max_voices = 1; }
-    var slots = vec_new();
+    var slots = vec_with_capacity(max_voices);    # room for all: no push below grows it
     if (slots == 0) { return GARJAN_ERR_ALLOCATION; }
     var i = 0;
     while (i < max_voices) {
@@ -226,33 +275,37 @@ fn voice_pool_next_active(p, start) {
 
 # ---- serde (hand-rolled: VoicePool holds a Vec<VoiceSlot>, which
 # #derive(Serialize) can't express). Emits {steal_policy, max_voices,
-# slots:[VoiceSlot...]} reusing the derived VoiceSlot codec; parses back with
-# bayan. Roundtrip is idempotent because both to_json paths share this fn. ----
+# slots:[VoiceSlot...]} through voice_slot_to_json; parses back with
+# bayan. Roundtrip is idempotent because both to_json paths share this fn. Returns
+# GARJAN_OK, or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of the document. ----
 fn voice_pool_to_json(p, sb) {
     var slots = VoicePool_slots(p);
     var n = vec_len(slots);
-    str_builder_add_cstr(sb, "{\"steal_policy\":");
-    str_builder_add_int(sb, VoicePool_steal_policy(p));
-    str_builder_add_cstr(sb, ",\"max_voices\":");
-    str_builder_add_int(sb, VoicePool_max_voices(p));
-    str_builder_add_cstr(sb, ",\"slots\":[");
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, "{\"steal_policy\":"));
+    bad = bad + garjan_is_err(garjan_sb_int(sb, VoicePool_steal_policy(p)));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, ",\"max_voices\":"));
+    bad = bad + garjan_is_err(garjan_sb_int(sb, VoicePool_max_voices(p)));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, ",\"slots\":["));
+    if (bad > 0) { return GARJAN_ERR_ALLOCATION; }
     var i = 0;
     while (i < n) {
-        if (i > 0) { str_builder_add_cstr(sb, ","); }
-        VoiceSlot_to_json(vec_get(slots, i), sb);
+        if (i > 0) {
+            if (garjan_is_err(garjan_sb_cstr(sb, ",")) == 1) { return GARJAN_ERR_ALLOCATION; }
+        }
+        var se = voice_slot_to_json(vec_get(slots, i), sb);
+        if (garjan_is_err(se) == 1) { return se; }
         i = i + 1;
     }
-    str_builder_add_cstr(sb, "]}");
-    return 0;
+    return garjan_sb_cstr(sb, "]}");
 }
 
 # Uses the nesting-capable value-tree parser (bayan_json_v_parse_buf) since
 # the object has a nested slots array; v_obj_get keys are plain cstrings.
 #must_use
 fn voice_pool_from_json_str(json) {
-    var chk = garjan_json_open(json);
-    if (garjan_is_err(chk) == 1) { return chk; }
-    var root = bayan_json_v_parse_buf(json, strlen(json));
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     var sp = bayan_json_v_int(garjan_json_get(root, "steal_policy"));
     var mv = bayan_json_v_int(garjan_json_get(root, "max_voices"));
     var slots_val = garjan_json_get(root, "slots");
@@ -278,19 +331,16 @@ fn voice_pool_from_json_str(json) {
         if (i < cap) {
             var elem = bayan_json_v_arr_get(slots_val, i);
             var s = vec_get(dst, i);
-            var active = bayan_json_v_int(garjan_json_get(elem, "active"));
-            var priority = bayan_json_v_int(garjan_json_get(elem, "priority"));
-            var age = bayan_json_v_int(garjan_json_get(elem, "age"));
-            var tag = bayan_json_v_int(garjan_json_get(elem, "tag"));
-            # Rust's serde refuses what its bool / u8 / u64 / u32 cannot hold.
-            if (active != 0 && active != 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-            if (priority < 0 || priority > 255) { return GARJAN_ERR_INVALID_PARAMETER; }
-            if (age < 0) { return GARJAN_ERR_INVALID_PARAMETER; }
-            if (tag < 0 || tag > 0xFFFFFFFF) { return GARJAN_ERR_INVALID_PARAMETER; }
-            VoiceSlot_set_active(s, active);
-            VoiceSlot_set_priority(s, priority);
-            VoiceSlot_set_age(s, age);
-            VoiceSlot_set_tag(s, tag);
+            var f[32];    # active, priority, age, tag
+            var fp = &f;
+            var bad = 0;
+            bad = bad + garjan_is_err(garjan_json_read_int_or_zero(elem, "active", fp));
+            bad = bad + garjan_is_err(garjan_json_read_int_or_zero(elem, "priority", fp + 8));
+            bad = bad + garjan_is_err(garjan_json_read_int_or_zero(elem, "age", fp + 16));
+            bad = bad + garjan_is_err(garjan_json_read_int_or_zero(elem, "tag", fp + 24));
+            if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+            var re = _voice_slot_restore(s, fp);
+            if (garjan_is_err(re) == 1) { return re; }
         }
         i = i + 1;
     }

@@ -6,7 +6,7 @@ garjan is a Cyrius project. There is no cargo — `cyrius test` auto-discovers
 ## Running Tests
 
 ```sh
-cyrius test                      # all 35 suites
+cyrius test                      # all 37 suites
 cyrius test tests/fire.tcyr      # one suite
 cyrius fuzz                      # tests/garjan.fcyr, under a minute
 cyrius bench tests/garjan.bcyr   # 26 benchmarks
@@ -25,6 +25,18 @@ cyrius audit                     # fmt / lint / docs / tests / bench
 - **`tests/naad_failure.tcyr`** replaces naad's `noise_new` with one that fails, for its
   whole binary, and checks that every constructor reports the failure. It is a suite of
   its own because no synth can build there.
+- **Two suites hold every kind of object to one rule**, over the makers in
+  `tests/kinds.cyr`. `tests/allocation.tcyr` refuses each allocation in turn, while an
+  object is built, rendered, written and loaded, then writes each document into a
+  builder that is refused its growth, at every byte in turn, and expects
+  `GARJAN_ERR_ALLOCATION` every time. It also runs each kind 20 times in an arena and
+  checks that nothing is left on the global heap, and plays each of the 21 synths, through
+  its setters and triggers, where every allocation would be refused.
+  `tests/documents.tcyr` puts a number that is no i64 integer in place of every integer of
+  every document and expects a refusal, and puts white space around every colon and expects
+  none. It also takes each member of the ten small types' documents away, or puts `null`, a
+  string or `1e999` in its place. A new synth goes into `each_kind` and `each_player`, and
+  both suites cover it.
 - **`tests/garjan.tcyr` — the cross-module integration suite**, ported from
   `rust-old/tests/integration.rs`. It owns what no per-module suite *can*
   assert: the uniform validation contract across all 21 constructors,
@@ -35,18 +47,18 @@ cyrius audit                     # fmt / lint / docs / tests / bench
   test, including the check that every enum variant makes sound and not just finite
   samples.
 
-Total: **1,149 assertions** in 35 suites.
+Total: **2,534 assertions** in 37 suites.
 
 ## The fuzz harness
 
-`tests/garjan.fcyr` attacks the boundaries the suites can only sample. It runs 27,611
+`tests/garjan.fcyr` attacks the boundaries the suites can only sample. It runs 29,617
 cases, each in a forked child under a time and memory limit, so a crash, hang or runaway
 allocation fails that case without ending the run.
 
 - **Documents.** Hostile documents derived from each entry point's own `*_to_json` output
-  go through all 27 deserializers: the 21 synths, the voice pool, soorat's three fields,
-  the modal bank and the exciter. A document may be refused, or accepted and rendered or
-  read. Anything else fails.
+  go through all 37 of garjan's loaders: the 21 synths, the voice pool, soorat's three
+  fields, the modal bank, the exciter and the ten small types. A document may be refused, or
+  accepted and rendered, built from or read. Anything else fails.
 - **Malformed numbers and duplicate keys.** These must be refused. The stage also fails
   if its duplicate-key builder stops producing a real `"key":value` pair.
 - **The API.** 9 hostile f64 values (±Inf, NaN, ±MAX, 1e20, the smallest denormal, -1 and -3) go through every f64
@@ -109,7 +121,7 @@ fn main() {
     return assert_summary();
 }
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);
 ```
 
 Three things that have caused real defects here:
@@ -138,4 +150,7 @@ Three things that have caused real defects here:
 - Infrastructure: DC blocker, modal bank (impulse response, Nyquist guard,
   reset), voice pool (allocation, stealing, priority, aging), LOD scaling,
   bridge conversions, `garjan_alloc` failure detection, a failing `noise_new`
-- Streaming: empty buffers, multi-block continuity, zero per-block allocation
+- Memory: every allocation refused in turn while each kind of object is built, rendered,
+  written and loaded, and each kind built and dropped in a caller's arena
+- Streaming: empty buffers, multi-block continuity, no allocation in any synth's
+  `process_block`, a block longer than an impact's own sound

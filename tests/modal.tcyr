@@ -71,6 +71,16 @@ fn main() {
     assert(f64_lt(f64_abs(f64_sub(ModeSpec_frequency(ms2), f64_from(440))), GARJAN_EPSILON) == 1,
       "modespec serde freq");
 
+    var gsb = str_builder_new();
+    assert_eq(modal_modespec_to_json(ms, gsb), GARJAN_OK, "a mode writes");
+    assert(str_eq_cstr(str_builder_build(gsb), "{\"frequency\":440.0,\"amplitude\":0.5,\"decay\":1.0}") == 1,
+      "its three members");
+    var gms = modal_modespec_from_json_str("{\"frequency\":1.5,\"amplitude\":2.5,\"decay\":3.5}");
+    assert_eq(ModeSpec_frequency(gms), garjan_frac(3, 2), "frequency is read");
+    assert_eq(ModeSpec_amplitude(gms), garjan_frac(5, 2), "amplitude is read");
+    assert_eq(ModeSpec_decay(gms), garjan_frac(7, 2), "decay is read");
+    assert_eq(modal_modespec_from_json_str("not json"), GARJAN_ERR_INVALID_PARAMETER, "a non-document is refused");
+
     test_group("generate_modes");
     var props = material_properties(MATERIAL_METAL);
     var specs = generate_modes(props, MODE_PATTERN_PLATE, 12, f64_div(f64_from(5), f64_from(100)));
@@ -102,6 +112,23 @@ fn main() {
     assert(f64_gt(energy, 0) == 1, "modal bank rings (nonzero energy)");
     # bad sample rate rejected
     assert(garjan_is_err(modal_bank_new(specs, 0)) == 1, "bank rejects sr=0");
+
+    # impact runs its bank with the excitation and the output in one vec
+    test_group("a modal bank runs in place");
+    var one = modal_bank_new(specs, f64_from(44100));
+    var two = modal_bank_new(specs, f64_from(44100));
+    var ip_want = vec_new();
+    var ip_buf = vec_new();
+    var ip_rng = rng_new(99);
+    i = 0;
+    while (i < 600) {
+        var ip_x = rng_next_f32(ip_rng);
+        vec_push(ip_want, modal_bank_process_sample(one, ip_x));
+        vec_push(ip_buf, ip_x);
+        i = i + 1;
+    }
+    assert_eq(modal_bank_process_block(two, ip_buf, ip_buf), 0, "one vec for both");
+    assert_eq(same_words(ip_buf, ip_want), 1, "gives what the samples give one at a time");
 
     test_group("exciter");
     var imp = exciter_new(EXCITATION_IMPULSE, 0, F64_ONE);
@@ -317,4 +344,4 @@ fn main() {
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

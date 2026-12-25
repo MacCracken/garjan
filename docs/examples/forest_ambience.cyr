@@ -64,6 +64,6 @@ fn main() {
 
     print("Forest ambience: ", 17);
     println_int(num);
-    print("  peak = ", 10); fmt_float(peak, 4); println("");
+    print("  peak = ", 9); fmt_float(peak, 4); println("");
     return 0;
 }

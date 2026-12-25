@@ -59,6 +59,25 @@ fn main() {
     # deserialized rng continues the SAME sequence
     assert_eq(rng_next_u32(s1), rng_next_u32(s2), "roundtripped rng resumes sequence");
 
+    # --- 2.9.0: garjan's own codec, which reports what the derived one cannot ---
+    test_group("rng_to_json and rng_from_json_str");
+    var gs = rng_new(12345);
+    rng_next_u32(gs);
+    var gsb = str_builder_new();
+    assert_eq(rng_to_json(gs, gsb), GARJAN_OK, "a generator writes");
+    var gj = str_data(str_builder_build(gsb));
+    assert(memeq(gj, j, strlen(j) + 1) == 1, "the derived writer's bytes");
+    var gs2 = rng_from_json_str(gj);
+    assert(garjan_is_err(gs2) == 0, "and it loads");
+    assert_eq(rng_next_u32(gs2), rng_next_u32(gs), "and resumes the sequence");
+    var gr = rng_from_json_str("{\"state\":-5,\"inc\":-3}");
+    assert_eq(Rng_state(gr), 0 - 5, "state is read");
+    assert_eq(Rng_inc(gr), 0 - 3, "inc is read");
+    assert_eq(rng_from_json_str("{\"state\":1,\"inc\":4}"), GARJAN_ERR_INVALID_PARAMETER, "an even inc is refused");
+    assert_eq(rng_from_json_str("{\"state\":18446744073709551616,\"inc\":3}"), GARJAN_ERR_INVALID_PARAMETER,
+      "a state of 2^64 is refused, not wrapped to 0");
+    assert_eq(rng_from_json_str(""), GARJAN_ERR_INVALID_PARAMETER, "an empty text is refused");
+
     # --- 2.0.4: rng_seed re-seeds in place, identically to rng_new ---
     # Factored out of rng_new so a hot path can restart a sequence without
     # allocating (the arena never frees). The two MUST stay bit-identical.
@@ -100,4 +119,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

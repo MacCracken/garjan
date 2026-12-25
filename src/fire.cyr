@@ -190,8 +190,8 @@ fn fire_to_json(self, sb) {
     # as "dsp" -- without it a restore resumes with zeroed filter memory.
     var psb = str_builder_new();
     if (psb == 0) { return GARJAN_ERR_ALLOCATION; }
-    var pe = FireParams_to_json(p, psb);
-    if (garjan_is_err(pe) == 1) { return pe; }
+    var pe = FireParams_to_json_a(default_alloc(), p, psb);
+    if (pe < 0) { return GARJAN_ERR_ALLOCATION; }
     var dsp = bayan_json_v_obj_new();
     var dput = 0;
     dput = dput + garjan_is_err(garjan_dsp_put(dsp, "rf", garjan_state_biquad(Fire_roar_filter(self))));
@@ -209,7 +209,7 @@ fn fire_from_json_str(json) {
     var dsp = garjan_json_open(json);
     if (garjan_is_err(dsp) == 1) { return dsp; }
     var p = FireParams_from_json_str(json);
-    if (p == 0) { return GARJAN_ERR_INVALID_PARAMETER; }   # not a JSON object
+    if (p == 0) { return GARJAN_ERR_ALLOCATION; }   # garjan_json_open took it, so only memory is left
     # Deserialize must validate what the constructor validates. Before 2.5.1
     # this path relied on a downstream naad component rejecting a bad
     # sample_rate -- which bubble's build_naad cannot do, since it only

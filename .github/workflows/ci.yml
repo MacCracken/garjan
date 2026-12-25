@@ -29,8 +29,11 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run. In `curl … | sh` a failed download is an empty script, which
+          # succeeds, and the next step finds no `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
@@ -50,7 +53,7 @@ jobs:
         run: cyrius test
 
       - name: Fuzz
-        # tests/garjan.fcyr drives hostile JSON through all 22 deserializers. Each case
+        # tests/garjan.fcyr drives hostile JSON through all 37 of garjan's loaders. Each case
         # runs in its own forked child with a time and memory limit, and the run is
         # deterministic, so a red result here reproduces locally with `cyrius fuzz`.
         run: cyrius fuzz

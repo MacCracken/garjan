@@ -90,7 +90,7 @@ fn parses(doc) {
     return 1;
 }
 
-# Feeds `doc` to all 27 deserializers. Returns how many refused it.
+# Feeds `doc` to all 37 of garjan's loaders. Returns how many refused it.
 fn refused_by(doc) {
     var n = garjan_is_err(fire_from_json_str(doc));
     n = n + garjan_is_err(thunder_from_json_str(doc));
@@ -119,6 +119,16 @@ fn refused_by(doc) {
     n = n + garjan_is_err(wind_field_from_json_str(doc));
     n = n + garjan_is_err(modal_bank_from_json_str(doc));
     n = n + garjan_is_err(exciter_from_json_str(doc));
+    n = n + garjan_is_err(rng_from_json_str(doc));
+    n = n + garjan_is_err(garjan_dcblocker_from_json_str(doc));
+    n = n + garjan_is_err(material_properties_from_json_str(doc));
+    n = n + garjan_is_err(material_mode_config_from_json_str(doc));
+    n = n + garjan_is_err(modal_modespec_from_json_str(doc));
+    n = n + garjan_is_err(voice_slot_from_json_str(doc));
+    n = n + garjan_is_err(precipitation_builder_from_json_str(doc));
+    n = n + garjan_is_err(footstep_builder_from_json_str(doc));
+    n = n + garjan_is_err(friction_builder_from_json_str(doc));
+    n = n + garjan_is_err(precipitation_particle_from_json_str(doc));
     return n;
 }
 
@@ -788,9 +798,9 @@ fn main() {
     assert(garjan_is_err(garjan_validate_sample_count(GARJAN_MAX_SAMPLES + 1)) == 1, "one over the cap rejected");
 
     # =====================================================================
-    # Hot-path allocation contract. README states "process_block never
-    # allocates"; this pins it. The arena never frees, so anything allocated
-    # per block accumulates for the life of the process.
+    # Hot-path allocation contract, over many blocks: tests/allocation.tcyr holds all 21
+    # synths to it, over a short block and a long one. The arena never frees, so anything
+    # allocated per block accumulates for the life of the process.
     # =====================================================================
     test_group("process_block does not allocate");
     var nb = mkbuf(1024);
@@ -823,7 +833,7 @@ fn main() {
     while (na_i < 20) { surf_process_block(na_sf, nb); na_i = na_i + 1; }
     assert_eq(alloc_used() - na0, 0, "surf allocates nothing per block");
 
-    # whistle was the one exception to this contract until 2.6.2: naad's
+    # whistle broke this contract on every block until 2.6.2: naad's
     # filter_svf_process_sample allocated an SvfOutput per sample, 5.08 GB/hour.
     test_group("whistle allocates nothing per block");
     var na_wi = whistle_new(WHISTLE_PIPE, SR);
@@ -1130,15 +1140,15 @@ fn main() {
     # --- 2.5.3: found by tests/garjan.fcyr ---
     # The derived readers return 0 for anything but an object, and all 21 synths read a
     # field through that 0, so these were a SIGSEGV.
-    test_group("a non-object document is refused by every deserializer");
-    assert_eq(refused_by(""), 27, "empty document");
-    assert_eq(refused_by("null"), 27, "null");
-    assert_eq(refused_by("1"), 27, "number");
-    assert_eq(refused_by("true"), 27, "bool");
-    assert_eq(refused_by("\"x\""), 27, "string");
-    assert_eq(refused_by("[]"), 27, "array");
-    assert_eq(refused_by("not json"), 27, "not JSON");
-    assert_eq(refused_by("["), 27, "unterminated array");
+    test_group("a non-object document is refused by all 37 loaders");
+    assert_eq(refused_by(""), 37, "empty document");
+    assert_eq(refused_by("null"), 37, "null");
+    assert_eq(refused_by("1"), 37, "number");
+    assert_eq(refused_by("true"), 37, "bool");
+    assert_eq(refused_by("\"x\""), 37, "string");
+    assert_eq(refused_by("[]"), 37, "array");
+    assert_eq(refused_by("not json"), 37, "not JSON");
+    assert_eq(refused_by("["), 37, "unterminated array");
 
     # The derived reader stores a JSON null as NaN, and rng_poisson never returned on NaN.
     test_group("a NaN event rate cannot stall synthesis");
@@ -1567,4 +1577,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

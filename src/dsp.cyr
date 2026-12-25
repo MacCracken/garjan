@@ -22,11 +22,14 @@ struct GarjanDcBlocker {
     r: f64;
 }
 
+var GARJAN_DCB_R_MIN = 0x3FECCCCCCCCCCCCD;   # 0.9
+var GARJAN_DCB_R_MAX = 0x3FEFFF2E48E8A71E;   # 0.9999
+
 # R = clamp(1 - TAU*10/sample_rate, 0.9, 0.9999).
 #must_use
 fn garjan_dcblocker_new(sample_rate) {
     var raw = f64_sub(F64_ONE, f64_div(f64_mul(F64_TAU, f64_from(10)), sample_rate));
-    var r = f64_clamp(raw, 0x3FECCCCCCCCCCCCD, 0x3FEFFF2E48E8A71E);   # 0.9 .. 0.9999
+    var r = f64_clamp(raw, GARJAN_DCB_R_MIN, GARJAN_DCB_R_MAX);
     var self = garjan_alloc(sizeof(GarjanDcBlocker));
     if (garjan_is_err(self) == 1) { return self; }
     GarjanDcBlocker_set_x_prev(self, 0);
@@ -43,6 +46,41 @@ fn garjan_dcblocker_process(self, x) {
     GarjanDcBlocker_set_x_prev(self, x);
     GarjanDcBlocker_set_y_prev(self, y);
     return y;
+}
+
+# Serializes a DC blocker into str_builder `sb` as {"x_prev":..,"y_prev":..,"r":..}. Returns
+# GARJAN_OK, or GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn garjan_dcblocker_to_json(self, sb) {
+    if (GarjanDcBlocker_to_json_a(_sb_owner(sb), self, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores a DC blocker from garjan_dcblocker_to_json's document. Returns a pointer,
+# GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing member, one
+# that is not a finite number, or an `r` outside what garjan_dcblocker_new gives (0.9 to
+# 0.9999), or GARJAN_ERR_ALLOCATION.
+#must_use
+fn garjan_dcblocker_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[24];    # x_prev, y_prev, r
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "x_prev", wp));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "y_prev", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "r", wp + 16));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var r = load64(wp + 16);
+    if (f64_lt(r, GARJAN_DCB_R_MIN) == 1 || f64_gt(r, GARJAN_DCB_R_MAX) == 1) {
+        return GARJAN_ERR_INVALID_PARAMETER;
+    }
+    var self = garjan_alloc(sizeof(GarjanDcBlocker));
+    if (garjan_is_err(self) == 1) { return self; }
+    GarjanDcBlocker_set_x_prev(self, load64(wp));
+    GarjanDcBlocker_set_y_prev(self, load64(wp + 8));
+    GarjanDcBlocker_set_r(self, r);
+    return self;
 }
 
 # ================================================================
@@ -126,30 +164,25 @@ fn garjan_validate_sample_count(num) {
     return GARJAN_OK;
 }
 
-# Builds a vec of `n` zeros in one allocation. Returns it, GARJAN_ERR_INVALID_PARAMETER for
-# n below 0 or above GARJAN_MAX_SAMPLES, or GARJAN_ERR_ALLOCATION.
-# lib/vec.cyr has no capacity constructor, and growing by pushes keeps every outgrown
-# buffer in an arena that never frees: about three times the audio itself. This writes
-# vec's [data][len][cap] header directly, as naad_vec_zeros does; tests/dsp.tcyr pins it.
+# Builds a vec of `n` zeros over one buffer of exactly that size. Returns it,
+# GARJAN_ERR_INVALID_PARAMETER for n below 0 or above GARJAN_MAX_SAMPLES, or
+# GARJAN_ERR_ALLOCATION.
 #must_use
 fn garjan_vec_zeros(n) {
     # Every caller asks for at most GARJAN_MAX_SAMPLES; past 2^61 the byte size would wrap.
     if (n < 0 || n > GARJAN_MAX_SAMPLES) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var v = vec_new();
-    if (v == 0) { return GARJAN_ERR_ALLOCATION; }
-    if (n > vec_cap(v)) {
-        var grown = garjan_alloc(n * 8);
-        if (garjan_is_err(grown) == 1) { return grown; }
-        store64(v, grown);
-        store64(v + 16, n);
+    var data = 0;    # n = 0 needs no buffer, and alloc(0) is a refusal
+    if (n > 0) {
+        data = garjan_alloc(n * 8);
+        if (garjan_is_err(data) == 1) { return data; }
     }
-    var data = load64(v);
     var i = 0;
     while (i < n) {
         store64(data + i * 8, 0);
         i = i + 1;
     }
-    store64(v + 8, n);
+    var v = vec_from_buf(data, n, n);
+    if (v == 0) { return GARJAN_ERR_ALLOCATION; }
     return v;
 }
 
@@ -167,9 +200,9 @@ fn garjan_synth_buffer(sample_rate, duration) {
     return garjan_vec_zeros(num);
 }
 
-# naad's noise_new, checked. naad 2.3.3's cannot fail: it faults on a refused allocation
-# (dependency-watch.md). Once naad returns that failure, garjan reports it here instead of
-# storing it as a component pointer (ADR-0005). Returns the generator or GARJAN_ERR_ALLOCATION.
+# naad's noise_new, checked. Its one failure is a refused allocation, a negative code since
+# naad 2.3.4, which must not be stored as a component pointer (ADR-0005). Returns the
+# generator or GARJAN_ERR_ALLOCATION.
 #must_use
 fn garjan_noise_new(noise_type, seed) {
     var ng = noise_new(noise_type, seed);
@@ -179,7 +212,9 @@ fn garjan_noise_new(noise_type, seed) {
 
 # ================================================================
 # map_naad_error -- log a naad backend init failure and map it to a garjan
-# error code. Ports dsp::map_naad_error. Call after a naad constructor:
+# error code: GARJAN_ERR_ALLOCATION for naad's own allocation code (ADR-0005),
+# otherwise GARJAN_ERR_SYNTHESIS_FAILED. Ports dsp::map_naad_error. Call after a
+# naad constructor:
 #   var f = filter_biquad_new(...);
 #   if (garjan_is_err(f) == 1) { return garjan_map_naad_error(f); }
 # ================================================================
@@ -187,6 +222,7 @@ fn garjan_noise_new(noise_type, seed) {
 fn garjan_map_naad_error(code) {
     if (garjan_is_err(code) == 1) {
         garjan_log_error("garjan: naad backend component init failed");
+        if (code == NAAD_ERR_ALLOCATION) { return GARJAN_ERR_ALLOCATION; }
         return GARJAN_ERR_SYNTHESIS_FAILED;
     }
     return GARJAN_OK;
@@ -227,9 +263,10 @@ fn garjan_state_biquad(f) {
 
 # Restores a biquad's delay memory from garjan_state_biquad's array. A missing or short
 # node leaves the filter as built, which is how a pre-2.5.0 document loads. Returns 0,
-# or GARJAN_ERR_INVALID_PARAMETER for a non-finite value.
+# or GARJAN_ERR_INVALID_PARAMETER for a non-finite value or a number that is no integer.
 fn garjan_state_biquad_load(f, n) {
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (bayan_json_v_arr_len(n) < 2) { return 0; }
     var z1 = bayan_json_v_int(bayan_json_v_arr_get(n, 0));
     var z2 = bayan_json_v_int(bayan_json_v_arr_get(n, 1));
@@ -253,9 +290,10 @@ fn garjan_state_svf(f) {
 
 # Restores an SVF's integrator state from garjan_state_svf's array. A missing or short
 # node leaves the filter as built. Returns 0, or GARJAN_ERR_INVALID_PARAMETER for a
-# non-finite value.
+# non-finite value or a number that is no integer.
 fn garjan_state_svf_load(f, n) {
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (bayan_json_v_arr_len(n) < 2) { return 0; }
     var c1 = bayan_json_v_int(bayan_json_v_arr_get(n, 0));
     var c2 = bayan_json_v_int(bayan_json_v_arr_get(n, 1));
@@ -280,9 +318,10 @@ fn garjan_state_lfo(l) {
 
 # Restores an LFO's phase, sample-and-hold value and rng from garjan_state_lfo's array.
 # A missing or short node leaves it as built. Returns 0, or GARJAN_ERR_INVALID_PARAMETER
-# for a non-finite value or a zero generator state.
+# for a non-finite value, a zero generator state or a number that is no integer.
 fn garjan_state_lfo_load(l, n) {
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (bayan_json_v_arr_len(n) < 3) { return 0; }
     var phase = bayan_json_v_int(bayan_json_v_arr_get(n, 0));
     var held = bayan_json_v_int(bayan_json_v_arr_get(n, 1));
@@ -325,9 +364,10 @@ fn garjan_state_noise(ng) {
 # Restores a noise generator from garjan_state_noise's array: rng, brown and pink state,
 # then the pink octaves. A missing or short node leaves it as built, and octaves past
 # the generator's own are ignored. Returns 0, or GARJAN_ERR_INVALID_PARAMETER for a
-# non-finite value or a zero generator state.
+# non-finite value, a zero generator state or a number that is no integer.
 fn garjan_state_noise_load(ng, n) {
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var len = bayan_json_v_arr_len(n);
     if (len < 4) { return 0; }
     var i = 0;
@@ -353,23 +393,38 @@ fn garjan_state_noise_load(ng, n) {
     return 0;
 }
 
-# Appends integer `x` to JSON array `a` as a new node. Returns 0, or 1 when the node could
-# not be allocated, so callers can count failures instead of handing bayan a null.
+# Appends integer `x` to JSON array `a` as a new node. Returns 0, or 1 when the node or the
+# array's growth could not be allocated, so callers can count failures instead of handing
+# bayan a null.
 fn garjan_arr_push_int(a, x) {
     var node = bayan_json_v_int_new(x);
     if (node == 0) { return 1; }
-    bayan_json_v_arr_push(a, node);
+    if (bayan_json_v_arr_push_a(default_alloc(), a, node) < 0) { return 1; }
+    return 0;
+}
+
+# Returns 1 when JSON array `n` holds a number that is not an i64 integer, otherwise 0. The
+# state loaders refuse such an array: a float would load as another value, and since bayan
+# 1.11.2 an integer past i64 is one too. A member of another type loads as 0, as it did.
+fn garjan_state_bad_number(n) {
+    var len = bayan_json_v_arr_len(n);
+    var i = 0;
+    while (i < len) {
+        var t = bayan_json_v_tag(bayan_json_v_arr_get(n, i));
+        if (t == JTAG_FLOAT || t == JTAG_UINT) { return 1; }
+        i = i + 1;
+    }
     return 0;
 }
 
 # Sets member `key` (a literal) of the "dsp" object to `node`. Returns GARJAN_OK, or
-# GARJAN_ERR_ALLOCATION when the object, the node or the key could not be allocated:
-# bayan's builder faults on a null, so none is ever stored (ADR-0005).
+# GARJAN_ERR_ALLOCATION when the object, the node, the key or the member could not be
+# allocated: bayan's builder faults on a null, so none is ever stored (ADR-0005).
 fn garjan_dsp_put(dsp, key, node) {
     if (dsp == 0 || node == 0) { return GARJAN_ERR_ALLOCATION; }
     var k = str_from(key);
     if (k == 0) { return GARJAN_ERR_ALLOCATION; }
-    bayan_json_v_obj_set(dsp, k, node);
+    if (bayan_json_v_obj_set_a(default_alloc(), dsp, k, node) < 0) { return GARJAN_ERR_ALLOCATION; }
     return GARJAN_OK;
 }
 
@@ -378,6 +433,8 @@ fn garjan_dsp_put(dsp, key, node) {
 # closing brace. The derive-generated parser IGNORES keys it does not know
 # (verified), so `*Params_from_json_str` still reads the scalars out of the
 # combined document and the value-tree parser reads "dsp" from the same string.
+# Returns GARJAN_OK, GARJAN_ERR_ALLOCATION (`sb` may then hold part of the document), or
+# GARJAN_ERR_INVALID_PARAMETER when params_sb holds no object.
 fn garjan_emit_with_dsp(sb, params_sb, dsp) {
     var s = str_builder_build(params_sb);
     if (s == 0) { return GARJAN_ERR_ALLOCATION; }
@@ -386,11 +443,13 @@ fn garjan_emit_with_dsp(sb, params_sb, dsp) {
     if (head == 0) { return GARJAN_ERR_ALLOCATION; }
     var body = bayan_json_v_build(dsp);
     if (body == 0) { return GARJAN_ERR_ALLOCATION; }
-    str_builder_add(sb, head);
-    str_builder_add_cstr(sb, ",\"dsp\":");
-    str_builder_add(sb, body);
-    str_builder_add_cstr(sb, "}");
-    return 0;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_sb_str(sb, head));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, ",\"dsp\":"));
+    bad = bad + garjan_is_err(garjan_sb_str(sb, body));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, "}"));
+    if (bad > 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
 }
 
 # ---- ModalBank: the per-resonator state pair, interleaved re/im ----
@@ -418,10 +477,11 @@ fn garjan_state_modal(mb) {
 
 # Restores a modal bank's re/im pairs from garjan_state_modal's array. Pairs past the
 # bank's modes are ignored, and a null bank or missing node is a no-op. Returns 0, or
-# GARJAN_ERR_INVALID_PARAMETER for a non-finite value.
+# GARJAN_ERR_INVALID_PARAMETER for a non-finite value or a number that is no integer.
 fn garjan_state_modal_load(mb, n) {
     if (mb == 0) { return 0; }
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var re = ModalBank_state_re(mb);
     var im = ModalBank_state_im(mb);
     var cnt = bayan_json_v_arr_len(n) / 2;
@@ -462,10 +522,12 @@ fn garjan_state_exciter(ex) {
 
 # Restores an exciter's position, active flag and rng from garjan_state_exciter's array.
 # A null exciter or a missing or short node is a no-op. Returns 0, or
-# GARJAN_ERR_INVALID_PARAMETER for a negative position, a non-0/1 flag or an even rng increment.
+# GARJAN_ERR_INVALID_PARAMETER for a negative position, a non-0/1 flag, an even rng
+# increment or a number that is no integer.
 fn garjan_state_exciter_load(ex, n) {
     if (ex == 0) { return 0; }
     if (n == 0) { return 0; }
+    if (garjan_state_bad_number(n) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (bayan_json_v_arr_len(n) < 4) { return 0; }
     var pos = bayan_json_v_int(bayan_json_v_arr_get(n, 0));
     var active = bayan_json_v_int(bayan_json_v_arr_get(n, 1));

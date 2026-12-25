@@ -11,6 +11,21 @@ fn json_doc4v(a, b, c) {
     return str_data(str_builder_build(sb));
 }
 
+# Loads a slot whose document has these four members.
+fn slot_with(active, priority, age, tag) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"active\":");
+    str_builder_add_cstr(sb, active);
+    str_builder_add_cstr(sb, ",\"priority\":");
+    str_builder_add_cstr(sb, priority);
+    str_builder_add_cstr(sb, ",\"age\":");
+    str_builder_add_cstr(sb, age);
+    str_builder_add_cstr(sb, ",\"tag\":");
+    str_builder_add_cstr(sb, tag);
+    str_builder_add_cstr(sb, "}");
+    return voice_slot_from_json_str(str_data(str_builder_build(sb)));
+}
+
 # Runs the parity tests for src/voice.cyr. Returns the failure count, used as the exit code.
 fn main() {
     alloc_init();
@@ -63,6 +78,25 @@ fn main() {
     var sb2 = str_builder_new();
     VoiceSlot_to_json(vs2, sb2);
     assert(memeq(j, str_data(str_builder_build(sb2)), strlen(j)) == 1, "VoiceSlot json roundtrip");
+
+    test_group("voice_slot_to_json and voice_slot_from_json_str");
+    var gsb = str_builder_new();
+    assert_eq(voice_slot_to_json(vs, gsb), GARJAN_OK, "a slot writes");
+    assert(str_eq_cstr(str_builder_build(gsb), "{\"active\":1,\"priority\":7,\"age\":42,\"tag\":99}") == 1,
+      "its four members");
+    var top = slot_with("1", "255", "9223372036854775807", "4294967295");
+    assert_eq(VoiceSlot_active(top), 1, "active is read");
+    assert_eq(VoiceSlot_priority(top), 255, "the highest priority loads");
+    assert_eq(VoiceSlot_age(top), 9223372036854775807, "and the highest age");
+    assert_eq(VoiceSlot_tag(top), 4294967295, "and the highest tag");
+    assert(garjan_is_err(slot_with("0", "0", "0", "0")) == 0, "and all zeros");
+    assert_eq(slot_with("2", "0", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "active 2 is refused");
+    assert_eq(slot_with("-1", "0", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "active -1 is refused");
+    assert_eq(slot_with("0", "256", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "priority 256 is refused");
+    assert_eq(slot_with("0", "-1", "0", "0"), GARJAN_ERR_INVALID_PARAMETER, "priority -1 is refused");
+    assert_eq(slot_with("0", "0", "-1", "0"), GARJAN_ERR_INVALID_PARAMETER, "age -1 is refused");
+    assert_eq(slot_with("0", "0", "0", "4294967296"), GARJAN_ERR_INVALID_PARAMETER, "tag 2^32 is refused");
+    assert_eq(slot_with("0", "0", "0", "-1"), GARJAN_ERR_INVALID_PARAMETER, "tag -1 is refused");
 
     test_group("voicepool_serde");
     var vp = voice_pool_new(3, STEAL_LOWEST_PRIORITY);
@@ -125,8 +159,17 @@ fn main() {
     assert(garjan_is_err(voice_pool_from_json_str(
           "{\"steal_policy\":0,\"max_voices\":1,\"slots\":[{\"active\":0,\"priority\":0,\"age\":-1,\"tag\":0}]}")) == 1,
       "a negative age refused");
+    var vb_m = voice_pool_from_json_str("{\"steal_policy\":0,\"max_voices\":1,\"slots\":[{\"active\":1,\"tag\":7}]}");
+    assert(garjan_is_err(vb_m) == 0, "a slot without a priority or an age loads");
+    assert_eq(VoiceSlot_tag(voice_pool_slot(vb_m, 0)), 7, "with what it has");
+    var vb_n = voice_pool_from_json_str("{\"steal_policy\":0,\"max_voices\":1,\"slots\":[{\"priority\":3,\"age\":4}]}");
+    assert(garjan_is_err(vb_n) == 0, "and so does one with only the other two");
+    assert_eq(VoiceSlot_active(voice_pool_slot(vb_n, 0)), 0, "which is not active");
+    assert_eq(VoiceSlot_priority(voice_pool_slot(vb_n, 0)), 3, "keeps its priority");
+    assert_eq(VoiceSlot_tag(voice_pool_slot(vb_n, 0)), 0, "and has tag 0");
+    assert_eq(VoiceSlot_age(voice_pool_slot(vb_m, 0)), 0, "and 0 for the rest");
 
     return assert_summary();
 }
 var ec = main();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

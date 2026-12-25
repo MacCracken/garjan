@@ -73,6 +73,41 @@ fn garjan_alloc(size) {
     return p;
 }
 
+# The appends below exist because the stdlib's plain ones (`vec_push`, `str_builder_add*`)
+# end the process when a grow is refused. Each uses the `_a` form, which reports it, and
+# returns GARJAN_OK or GARJAN_ERR_ALLOCATION (ADR-0005). A builder grows through the
+# allocator it was made with, so a caller's own allocator stays in charge of its builder.
+#
+# The same goes for codecs. `#derive(Serialize)` gives a struct T_to_json and
+# T_from_json_str under the struct's own name: the first ends the process on a refused grow,
+# and the second answers 0, which is GARJAN_OK, and checks no value. garjan's own codec for
+# each public type carries its constructor's prefix, as rng_to_json and rng_from_json_str do
+# for Rng, and reports a GARJAN_* code.
+
+# Appends `x` to vec `v`.
+fn garjan_vec_push(v, x) {
+    if (vec_push_a(default_alloc(), v, x) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Appends the NUL-terminated `s` to str_builder `sb`.
+fn garjan_sb_cstr(sb, s) {
+    if (str_builder_add_cstr_a(_sb_owner(sb), sb, s) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Appends the Str `s` to str_builder `sb`.
+fn garjan_sb_str(sb, s) {
+    if (str_builder_add_a(_sb_owner(sb), sb, s) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Appends integer `n` in decimal to str_builder `sb`.
+fn garjan_sb_int(sb, n) {
+    if (str_builder_add_int_a(_sb_owner(sb), sb, n) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
 # 1 iff `id` falls outside the closed range [0, max_id] that a ported Rust enum
 # occupies. Rust's enums made an out-of-range id UNREPRESENTABLE -- the type
 # system rejected it at the call site. The port carries them as plain integers,
@@ -165,6 +200,37 @@ fn garjan_json_bool_key(key) {
     return 0;
 }
 
+# Returns 1 for a document key that every garjan document writes as an integer and that may
+# be negative or is range-checked by its loader: the generator words, and the enum ids that
+# rust-old had as enums. The ids of rain and surf are not here, because their key,
+# "intensity", is an f64 in other documents; those two loaders use garjan_json_check_int.
+fn garjan_json_int_key(key) {
+    if (garjan_key_is(key, "rng_state") == 1) { return 1; }
+    if (garjan_key_is(key, "rng_inc") == 1) { return 1; }
+    if (garjan_key_is(key, "exc_rng_state") == 1) { return 1; }
+    if (garjan_key_is(key, "exc_rng_inc") == 1) { return 1; }
+    if (garjan_key_is(key, "bird_size") == 1) { return 1; }
+    if (garjan_key_is(key, "body") == 1) { return 1; }
+    if (garjan_key_is(key, "bubble_type") == 1) { return 1; }
+    if (garjan_key_is(key, "cloth_type") == 1) { return 1; }
+    if (garjan_key_is(key, "depth") == 1) { return 1; }
+    if (garjan_key_is(key, "foliage_type") == 1) { return 1; }
+    if (garjan_key_is(key, "friction_type") == 1) { return 1; }
+    if (garjan_key_is(key, "insect_type") == 1) { return 1; }
+    if (garjan_key_is(key, "material") == 1) { return 1; }
+    if (garjan_key_is(key, "movement") == 1) { return 1; }
+    if (garjan_key_is(key, "precip_type") == 1) { return 1; }
+    if (garjan_key_is(key, "source") == 1) { return 1; }
+    if (garjan_key_is(key, "steal_policy") == 1) { return 1; }
+    if (garjan_key_is(key, "stone_size") == 1) { return 1; }
+    if (garjan_key_is(key, "surface") == 1) { return 1; }
+    if (garjan_key_is(key, "terrain") == 1) { return 1; }
+    if (garjan_key_is(key, "texture_type") == 1) { return 1; }
+    if (garjan_key_is(key, "water_type") == 1) { return 1; }
+    if (garjan_key_is(key, "whoosh_type") == 1) { return 1; }
+    return 0;
+}
+
 # Returns 1 for a document key that holds an array: a voice pool's slots, a precipitation
 # field's particles, a wind field's velocities, a modal bank's modes.
 fn garjan_json_array_key(key) {
@@ -175,17 +241,32 @@ fn garjan_json_array_key(key) {
     return 0;
 }
 
+# Parses a document into bayan's value tree. Returns the root value, GARJAN_ERR_ALLOCATION
+# when an allocation was refused, or GARJAN_ERR_INVALID_PARAMETER for text bayan refuses.
+#must_use
+fn garjan_json_root(json) {
+    var root = bayan_json_v_parse_buf(json, strlen(json));
+    if (root != 0) { return root; }
+    # Every refused allocation's message starts "out of memory", and no other one does.
+    var why = bayan_json_last_error();
+    if (strlen(why) >= 13) {
+        if (memeq(why, "out of memory", 13) == 1) { return GARJAN_ERR_ALLOCATION; }
+    }
+    return GARJAN_ERR_INVALID_PARAMETER;
+}
+
 # Checks a document before anything is built from it, and finds its "dsp" node. Refuses
 # what bayan's tree parser refuses (malformed JSON; from bayan 1.11, also duplicate keys and
 # leading zeros), a root that is not an object, a null or non-finite number, a value of the
-# wrong JSON type, a negative value in a former unsigned field, and a bool field outside
-# 0..1. An older bayan keeps both copies of a duplicate key, and both are checked here.
-# Returns the "dsp" object, 0 when there is none (a pre-2.5.0 document), or
-# GARJAN_ERR_INVALID_PARAMETER. ADR-0010 has the rule.
+# wrong JSON type, a number that is not an i64 in an integer field, a negative value in a
+# former unsigned field, and a bool field outside 0..1. An older bayan keeps both copies of
+# a duplicate key, and both are checked here. Returns the "dsp" object, 0 when there is none
+# (a pre-2.5.0 document), GARJAN_ERR_INVALID_PARAMETER, or GARJAN_ERR_ALLOCATION. ADR-0010
+# has the rule.
 #must_use
 fn garjan_json_open(json) {
-    var root = bayan_json_v_parse_buf(json, strlen(json));
-    if (root == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var root = garjan_json_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     if (bayan_json_v_tag(root) != JTAG_OBJ) { return GARJAN_ERR_INVALID_PARAMETER; }
     var dsp = 0;
     var n = bayan_json_v_obj_len(root);
@@ -203,11 +284,14 @@ fn garjan_json_open(json) {
             var iv = bayan_json_v_int(v);
             if (garjan_json_unsigned_key(key) == 1 && iv < 0) { return GARJAN_ERR_INVALID_PARAMETER; }
             if (garjan_json_bool_key(key) == 1 && iv != 0 && iv != 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-        } elif (t == JTAG_FLOAT) {
+        } elif (t == JTAG_FLOAT || t == JTAG_UINT) {
+            # An integer past i64 is one of these two since bayan 1.11.2, which refused it
+            # before. The derived reader would wrap it: 2^64 in an enum id read as 0.
             if (garjan_is_finite(bayan_json_v_float(v)) == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
             if (garjan_json_unsigned_key(key) == 1 || garjan_json_bool_key(key) == 1) {
                 return GARJAN_ERR_INVALID_PARAMETER;
             }
+            if (garjan_json_int_key(key) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
         } else {
             return GARJAN_ERR_INVALID_PARAMETER;
         }
@@ -216,19 +300,30 @@ fn garjan_json_open(json) {
     return dsp;
 }
 
+# Checks a document with garjan_json_open and returns its root object, for a loader that reads
+# every member by hand. Returns the code the document was refused with otherwise.
+#must_use
+fn garjan_json_checked_root(json) {
+    var chk = garjan_json_open(json);
+    if (garjan_is_err(chk) == 1) { return chk; }
+    return garjan_json_root(json);
+}
+
 # Writes builder `psb` (a derived object) into `sb` without its closing brace, then
-# `,"key":[`. Returns GARJAN_OK, GARJAN_ERR_ALLOCATION, or GARJAN_ERR_INVALID_PARAMETER
-# when psb holds no object.
+# `,"key":[`. Returns GARJAN_OK, GARJAN_ERR_ALLOCATION (`sb` may then hold part of it), or
+# GARJAN_ERR_INVALID_PARAMETER when psb holds no object.
 fn garjan_emit_array_head(sb, psb, key) {
     var s = str_builder_build(psb);
     if (s == 0) { return GARJAN_ERR_ALLOCATION; }
     if (str_len(s) < 2) { return GARJAN_ERR_INVALID_PARAMETER; }
     var head = str_from_buf(str_data(s), str_len(s) - 1);    # drop the '}'
     if (head == 0) { return GARJAN_ERR_ALLOCATION; }
-    str_builder_add(sb, head);
-    str_builder_add_cstr(sb, ",\"");
-    str_builder_add_cstr(sb, key);
-    str_builder_add_cstr(sb, "\":[");
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_sb_str(sb, head));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, ",\""));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, key));
+    bad = bad + garjan_is_err(garjan_sb_cstr(sb, "\":["));
+    if (bad > 0) { return GARJAN_ERR_ALLOCATION; }
     return GARJAN_OK;
 }
 
@@ -240,7 +335,7 @@ fn garjan_json_read_f64(obj, key, out) {
     if (v == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
     var t = bayan_json_v_tag(v);
     var x = 0;
-    if (t == JTAG_FLOAT) {
+    if (t == JTAG_FLOAT || t == JTAG_UINT) {
         x = bayan_json_v_float(v);
     } elif (t == JTAG_INT) {
         x = f64_from(bayan_json_v_int(v));
@@ -253,7 +348,7 @@ fn garjan_json_read_f64(obj, key, out) {
 }
 
 # Reads member `key` of JSON object `obj` as an integer into the word at `out`. Returns
-# GARJAN_OK, or GARJAN_ERR_INVALID_PARAMETER when it is missing or not an integer.
+# GARJAN_OK, or GARJAN_ERR_INVALID_PARAMETER when it is missing or not an integer in i64.
 fn garjan_json_read_int(obj, key, out) {
     var v = garjan_json_get(obj, key);
     if (v == 0) { return GARJAN_ERR_INVALID_PARAMETER; }
@@ -262,10 +357,31 @@ fn garjan_json_read_int(obj, key, out) {
     return GARJAN_OK;
 }
 
-# Returns 1 if the document's root object has member `key`, otherwise 0.
+# Reads member `key` of JSON object `obj` as an integer into the word at `out`, or 0 there
+# when it is missing, as the derived reader does. Returns GARJAN_OK, or
+# GARJAN_ERR_INVALID_PARAMETER when the member is there and is not an integer in i64.
+fn garjan_json_read_int_or_zero(obj, key, out) {
+    store64(out, 0);
+    if (garjan_json_get(obj, key) == 0) { return GARJAN_OK; }
+    return garjan_json_read_int(obj, key, out);
+}
+
+# Checks that member `key` of the document's root object, if it has one, is an integer in
+# i64. Returns GARJAN_OK, GARJAN_ERR_INVALID_PARAMETER, or GARJAN_ERR_ALLOCATION.
+#must_use
+fn garjan_json_check_int(json, key) {
+    var root = garjan_json_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var word[8];
+    return garjan_json_read_int_or_zero(root, key, &word);
+}
+
+# Returns 1 if the document's root object has member `key`, 0 if it has not, or what
+# garjan_json_root returns for a document it cannot parse.
+#must_use
 fn garjan_json_has(json, key) {
-    var root = bayan_json_v_parse_buf(json, strlen(json));
-    if (root == 0) { return 0; }
+    var root = garjan_json_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
     if (garjan_json_get(root, key) == 0) { return 0; }
     return 1;
 }

@@ -58,7 +58,7 @@ cyrius test                              # run tests/*.tcyr
 - **Correctness over cleverness** — if the Cyrius behavior diverges silently from Rust, the bugs win
 - Test after every change, not after the feature is "done"
 - ONE change at a time — never bundle unrelated changes
-- Build with `cyrius build`, not raw `cat file | cc5` — the manifest auto-resolves deps
+- Build with `cyrius build`, not raw `cat file | cycc` — the manifest auto-resolves deps
 - Source files only need project includes — stdlib auto-resolves from `cyrius.cyml`
 - `var buf[N]` = N **bytes**, not N entries
 

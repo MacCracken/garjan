@@ -44,7 +44,11 @@ way the matching setter would.**
 2. **Every value must be one Rust's type would have taken.** `null`, a non-finite number,
    a string and a bool are refused at the top level. 13 fields that were unsigned in
    `rust-old` refuse a negative value or a float. 5 fields that were `bool` refuse
-   anything but 0 or 1.
+   anything but 0 or 1. Since 2.9.0 every other integer, the enum ids, the generator words
+   and each element of a `"dsp"` array, refuses a number that is not an i64 integer. bayan
+   1.11.2 reads an integer past i64 as a float where it refused the document before, and
+   the derived reader wraps it: an enum id of 2^64 would load as id 0. `-0` is a float as
+   well, to bayan since 1.11.2 and to serde, so an integer field refuses it.
 3. **Live state must be reachable.** The `"dsp"` loaders refuse a non-finite value, a
    zero xorshift state, a negative position, an exciter whose `active` is not 0 or 1, and
    an even PCG increment. `rng_restore` enforces the last for the synths' own generators
@@ -59,11 +63,11 @@ way the matching setter would.**
 
 This diverges from `rust-old` where Rust accepted the state: the even increment, the
 clamps and the re-derived fields. Every document garjan itself writes still loads, to the
-same state, unless it carries a NaN that the API stored (see Consequences). For the same
-state, the writer's output is byte-identical to 2.6.2 apart from water's new `lfo_rate`
-member. Every round trip in the suite survives, and `scripts/audio-hash.cyr` is unchanged
-across all 21 synths. The one change in audio is water's, recorded in
-[ADR-0011](0011-water-stream-lfo-follows-the-raw-intensity.md).
+same state, unless it carries a NaN that the API stored or names more than 1,000 modes (see
+Consequences). For the same state, the writer's output is byte-identical to 2.6.2 apart
+from water's new `lfo_rate` member. Every round trip in the suite survives, and
+`scripts/audio-hash.cyr` is unchanged across all 21 synths. The one change in audio is
+water's, recorded in [ADR-0011](0011-water-stream-lfo-follows-the-raw-intensity.md).
 
 ## Consequences
 
@@ -78,13 +82,22 @@ across all 21 synths. The one change in audio is water's, recorded in
   It does not make NaN a value worth saving.
 - **Negative** — a hand-edited document with an out-of-range field loads with that field
   clamped rather than refused. This matches the setter, but the caller is not told.
+- **Neutral** — ten small types, `Rng`, `ModeSpec` and the three builders among them, had
+  only the derived codec under their own name until 2.9.0, and it checks nothing. The
+  loaders 2.9.0 gives them follow the rule and refuse a missing member. One refuses more
+  than the API does: `material_mode_config_from_json_str` takes at most 1,000 modes, where
+  `material_mode_config_new` takes any count, because `generate_modes` loops as often as it
+  is told. The derived readers stay
+  ([ADR-0005](0005-allocation-failure-is-an-error-code-not-an-abort.md)) and are not for
+  text from outside.
 - **Neutral** — the rule is applied where 2.6.3 found harm. **Two gaps remain**, recorded
   in the roadmap:
   - Other stored copies of configuration are trusted beyond finiteness. Water's
     `lfo_rate` is one, and so are the per-type tables a synth copies at construction.
     A document can set them to any finite value the API would not.
-  - A missing field still loads as 0, because the derived field reader defaults it.
-    Refusing a missing field needs the reader to say which fields it found.
+  - A missing field of a synth's document still loads as 0, because the derived field
+    reader defaults it. Refusing a missing field needs the reader to say which fields it
+    found.
 
 ## Alternatives considered
 

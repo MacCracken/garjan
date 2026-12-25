@@ -1,0 +1,344 @@
+# kinds.cyr -- makers for 38 objects that cover all 37 loaders, players for the 21 synths
+# among them, and a walk over each, for the suites that hold every kind of object to one
+# rule. Not a suite itself.
+
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/dsp.cyr"
+include "src/rng.cyr"
+include "src/lod.cyr"
+include "src/material.cyr"
+include "src/modal.cyr"
+include "src/contact.cyr"
+include "src/aero.cyr"
+include "src/creature.cyr"
+include "src/voice.cyr"
+include "src/fire.cyr"
+include "src/weather.cyr"
+include "src/water.cyr"
+include "src/precipitation.cyr"
+include "src/bubble.cyr"
+include "src/impact.cyr"
+include "src/footstep.cyr"
+include "src/friction.cyr"
+include "src/creak.cyr"
+include "src/rolling.cyr"
+include "src/foliage.cyr"
+include "src/whoosh.cyr"
+include "src/whistle.cyr"
+include "src/cloth.cyr"
+include "src/insect.cyr"
+include "src/wingflap.cyr"
+include "src/underwater.cyr"
+include "src/surf.cyr"
+include "src/texture.cyr"
+include "src/builder.cyr"
+include "src/soorat.cyr"
+
+# ---- one constructor per kind of object ----
+
+var SR = 0;    # 44100.0, set by each_kind
+
+# A fire at half intensity.
+fn mk_fire() { return fire_new(F64_HALF, SR); }
+# A strike 10 m away, the nearest there is, so the first block sounds.
+fn mk_thunder() { return thunder_new(f64_from(10), SR); }
+# Moderate rain.
+fn mk_rain() { return rain_new(RAIN_INTENSITY_MODERATE, SR); }
+# A wind of 15 m/s, half gusty.
+fn mk_wind() { return wind_new(f64_from(15), F64_HALF, SR); }
+# A flag.
+fn mk_cloth() { return cloth_new(CLOTH_FLAG, SR); }
+# Moderate surf.
+fn mk_surf() { return surf_new(SURF_MODERATE, SR); }
+# A forest at half intensity.
+fn mk_texture() { return texture_new(TEXTURE_TYPE_FOREST, F64_HALF, SR); }
+# A wheel on stone.
+fn mk_rolling() { return rolling_new(ROLLING_WHEEL, MATERIAL_STONE, SR); }
+# A stream at half intensity.
+fn mk_water() { return water_new(WATER_STREAM, F64_HALF, SR); }
+# A swing.
+fn mk_whoosh() { return whoosh_new(WHOOSH_SWING, SR); }
+# Middle-sized hail on metal, which has resonant modes.
+fn mk_precipitation() { return precipitation_new(PRECIP_HAIL, STONE_MEDIUM, TERRAIN_METAL, SR); }
+# Rustling leaves.
+fn mk_foliage() { return foliage_new(FOLIAGE_LEAF_RUSTLE, SR); }
+# Bubbles under water.
+fn mk_bubble() { return bubble_new(BUBBLE_UNDERWATER, SR); }
+# Something sliding on wood.
+fn mk_friction() { return friction_new(FRICTION_SLIDE, MATERIAL_WOOD, SR); }
+# A walk on wood.
+fn mk_footstep() { return footstep_new(TERRAIN_WOOD, MOVEMENT_WALK, SR); }
+# Something striking stone.
+fn mk_impact() { return impact_new(MATERIAL_STONE, SR); }
+# Three cicadas.
+fn mk_insect() { return insect_new_swarm(INSECT_CICADA_DRONE, 3, SR); }
+# Water of medium depth.
+fn mk_underwater() { return underwater_new(UNDERWATER_DEPTH_MEDIUM, SR); }
+# A hinge.
+fn mk_creak() { return creak_new(CREAK_HINGE, SR); }
+# A bird of medium size.
+fn mk_wingflap() { return wingflap_new(BIRD_SIZE_MEDIUM, SR); }
+# A pipe.
+fn mk_whistle() { return whistle_new(WHISTLE_PIPE, SR); }
+# An impact's synthesize takes a type and no duration; this gives it the others' shape.
+fn impact_shatter(o, dur) { return impact_synthesize(o, IMPACT_SHATTER); }
+
+# Forty particles, voices or modes and more than sixteen grid points: a default vec holds
+# sixteen, so each of these grew one before its room was asked for up front.
+fn mk_rain_field() {
+    var ten = f64_from(10);
+    return precipitation_field_rain(40, 0, 0, 0, ten, ten, ten, F64_HALF, F64_ONE, 0);
+}
+# A fire emitter at half intensity.
+fn mk_emitter() { return fire_emitter_from_intensity(F64_ONE, 0, F64_HALF, F64_HALF); }
+# Forty grid points whose wind rises along x.
+fn mk_wind_field() {
+    return wind_field_gradient(8, 5, 0, F64_ONE, 0, F64_HALF, F64_ONE, f64_from(10), F64_ONE);
+}
+# Forty grid points with one wind.
+fn mk_uniform_field() { return wind_field_uniform(8, 5, 0, F64_ONE, 0, F64_HALF, F64_ONE, f64_from(10)); }
+# Forty modes of glass at 96 kHz.
+fn mk_bank() {
+    var glass = material_properties(MATERIAL_GLASS);
+    if (garjan_is_err(glass) == 1) { return glass; }
+    # The damped pattern keeps every mode near the material's pitch, so all 40 are audible
+    # and kept; a harmonic glass has four below 20 kHz.
+    var specs = generate_modes(glass, MODE_PATTERN_DAMPED, 40, F64_ONE);
+    if (garjan_is_err(specs) == 1) { return specs; }
+    return modal_bank_new(specs, f64_from(96000));
+}
+# A noise burst of 64 samples.
+fn mk_exciter() { return exciter_new(EXCITATION_NOISE_BURST, 64, F64_HALF); }
+# Forty voices that steal the oldest.
+fn mk_pool() { return voice_pool_new(40, STEAL_OLDEST); }
+
+# The flat types. Their documents have no array and no "dsp".
+
+# A generator two draws in, so its state is not a seed's.
+fn mk_rng() {
+    var r = rng_new(12345);
+    if (garjan_is_err(r) == 1) { return r; }
+    rng_next_u32(r);
+    rng_next_u32(r);
+    return r;
+}
+# A DC blocker with two samples behind it, so its last input and output differ.
+fn mk_dcblocker() {
+    var d = garjan_dcblocker_new(SR);
+    if (garjan_is_err(d) == 1) { return d; }
+    garjan_dcblocker_process(d, F64_HALF);
+    garjan_dcblocker_process(d, F64_ONE);
+    return d;
+}
+# The properties of metal.
+fn mk_properties() { return material_properties(MATERIAL_METAL); }
+# The mode configuration of wood.
+fn mk_mode_config() { return material_mode_config(MATERIAL_WOOD); }
+# A mode at 440 Hz.
+fn mk_modespec() { return modal_modespec_new(f64_from(440), F64_HALF, F64_ONE); }
+# An active voice.
+fn mk_slot() {
+    var s = voice_slot_new();
+    if (garjan_is_err(s) == 1) { return s; }
+    VoiceSlot_set_active(s, 1);
+    VoiceSlot_set_priority(s, 7);
+    VoiceSlot_set_age(s, 42);
+    VoiceSlot_set_tag(s, 99);
+    return s;
+}
+# A builder for large hail on metal.
+fn mk_precipitation_builder() {
+    var b = precipitation_builder_new(SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return precipitation_builder_surface(precipitation_builder_stone_size(b, STONE_LARGE), TERRAIN_METAL);
+}
+# A builder for a run on wood.
+fn mk_footstep_builder() {
+    var b = footstep_builder_new(SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return footstep_builder_movement(footstep_builder_terrain(b, TERRAIN_WOOD), MOVEMENT_RUN);
+}
+# A builder for something grinding on metal.
+fn mk_friction_builder() {
+    var b = friction_builder_new(SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return friction_builder_surface(friction_builder_friction_type(b, FRICTION_GRIND), MATERIAL_METAL);
+}
+# The second drop of a field of two, in a box and a wind that give each member its own value.
+fn mk_particle() {
+    var ten = f64_from(10);
+    var f = precipitation_field_rain(2, 0, F64_ONE, 0, ten, ten, ten, F64_HALF, F64_ONE, F64_HALF);
+    if (garjan_is_err(f) == 1) { return f; }
+    return precipitation_field_particle(f, 1);
+}
+
+# ---- one player per synth ----
+
+# Each sets what its synth needs to sound, through every setter and trigger the synth has,
+# and renders one block into `out`. Returns what process_block returned.
+
+# A thunder in colder air.
+fn play_thunder(o, out) {
+    var e = thunder_set_speed_of_sound(o, f64_from(331));
+    if (garjan_is_err(e) == 1) { return e; }
+    return thunder_process_block(o, out);
+}
+# A flag at 12 m/s.
+fn play_cloth(o, out) {
+    cloth_set_wind_speed(o, f64_from(12));
+    return cloth_process_block(o, out);
+}
+# Surf at full volume.
+fn play_surf(o, out) {
+    surf_set_volume(o, F64_ONE);
+    return surf_process_block(o, out);
+}
+# A wheel at full speed.
+fn play_rolling(o, out) {
+    rolling_set_velocity(o, F64_ONE);
+    return rolling_process_block(o, out);
+}
+# A swing at full speed.
+fn play_whoosh(o, out) {
+    whoosh_set_speed(o, F64_ONE);
+    whoosh_trigger(o);
+    return whoosh_process_block(o, out);
+}
+# Heavy hail.
+fn play_precipitation(o, out) {
+    precipitation_set_intensity(o, F64_ONE);
+    return precipitation_process_block(o, out);
+}
+# Leaves in the wind.
+fn play_foliage(o, out) {
+    foliage_set_wind_speed(o, F64_ONE);
+    foliage_set_contact_intensity(o, F64_HALF);
+    foliage_trigger_snap(o);
+    return foliage_process_block(o, out);
+}
+# Many bubbles.
+fn play_bubble(o, out) {
+    bubble_set_intensity(o, F64_ONE);
+    return bubble_process_block(o, out);
+}
+# A fast slide under half pressure.
+fn play_friction(o, out) {
+    friction_set_velocity(o, F64_ONE);
+    friction_set_pressure(o, F64_HALF);
+    return friction_process_block(o, out);
+}
+# A step at once, then the walk.
+fn play_footstep(o, out) {
+    footstep_trigger_step(o);
+    return footstep_process_block(o, out);
+}
+# A shatter, which has the debris the other three types have not.
+fn play_impact(o, out) { return impact_process_block(o, IMPACT_SHATTER, out); }
+# Loud cicadas.
+fn play_insect(o, out) {
+    insect_set_intensity(o, F64_ONE);
+    return insect_process_block(o, out);
+}
+# Strong water noise.
+fn play_underwater(o, out) {
+    underwater_set_intensity(o, F64_ONE);
+    return underwater_process_block(o, out);
+}
+# A hinge that moves.
+fn play_creak(o, out) {
+    creak_set_tension(o, F64_HALF);
+    creak_set_speed(o, F64_HALF);
+    return creak_process_block(o, out);
+}
+# Strong wingbeats.
+fn play_wingflap(o, out) {
+    wingflap_set_intensity(o, F64_ONE);
+    return wingflap_process_block(o, out);
+}
+# A pipe at 15 m/s.
+fn play_whistle(o, out) {
+    whistle_set_wind_speed(o, f64_from(15));
+    return whistle_process_block(o, out);
+}
+
+# Calls visit(name, make, play) for each of the 21 synths. Five have nothing to set, so their
+# player is their process_block.
+fn each_player(visit) {
+    SR = f64_from(44100);
+    fncall3(visit, "fire", &mk_fire, &fire_process_block);
+    fncall3(visit, "thunder", &mk_thunder, &play_thunder);
+    fncall3(visit, "rain", &mk_rain, &rain_process_block);
+    fncall3(visit, "wind", &mk_wind, &wind_process_block);
+    fncall3(visit, "cloth", &mk_cloth, &play_cloth);
+    fncall3(visit, "surf", &mk_surf, &play_surf);
+    fncall3(visit, "texture", &mk_texture, &texture_process_block);
+    fncall3(visit, "rolling", &mk_rolling, &play_rolling);
+    fncall3(visit, "water", &mk_water, &water_process_block);
+    fncall3(visit, "whoosh", &mk_whoosh, &play_whoosh);
+    fncall3(visit, "precipitation", &mk_precipitation, &play_precipitation);
+    fncall3(visit, "foliage", &mk_foliage, &play_foliage);
+    fncall3(visit, "bubble", &mk_bubble, &play_bubble);
+    fncall3(visit, "friction", &mk_friction, &play_friction);
+    fncall3(visit, "footstep", &mk_footstep, &play_footstep);
+    fncall3(visit, "impact", &mk_impact, &play_impact);
+    fncall3(visit, "insect", &mk_insect, &play_insect);
+    fncall3(visit, "underwater", &mk_underwater, &play_underwater);
+    fncall3(visit, "creak", &mk_creak, &play_creak);
+    fncall3(visit, "wingflap", &mk_wingflap, &play_wingflap);
+    fncall3(visit, "whistle", &mk_whistle, &play_whistle);
+    return 0;
+}
+
+# Calls visit(name, make, to_json, from_json_str, synthesize) for each object: the 21 synths,
+# then the fields, the modal bank, the exciter, the voice pool and the ten flat types, whose
+# synthesize is 0.
+fn each_kind(visit) {
+    SR = f64_from(44100);
+    fncall5(visit, "fire", &mk_fire, &fire_to_json, &fire_from_json_str, &fire_synthesize);
+    fncall5(visit, "thunder", &mk_thunder, &thunder_to_json, &thunder_from_json_str, &thunder_synthesize);
+    fncall5(visit, "rain", &mk_rain, &rain_to_json, &rain_from_json_str, &rain_synthesize);
+    fncall5(visit, "wind", &mk_wind, &wind_to_json, &wind_from_json_str, &wind_synthesize);
+    fncall5(visit, "cloth", &mk_cloth, &cloth_to_json, &cloth_from_json_str, &cloth_synthesize);
+    fncall5(visit, "surf", &mk_surf, &surf_to_json, &surf_from_json_str, &surf_synthesize);
+    fncall5(visit, "texture", &mk_texture, &texture_to_json, &texture_from_json_str, &texture_synthesize);
+    fncall5(visit, "rolling", &mk_rolling, &rolling_to_json, &rolling_from_json_str, &rolling_synthesize);
+    fncall5(visit, "water", &mk_water, &water_to_json, &water_from_json_str, &water_synthesize);
+    fncall5(visit, "whoosh", &mk_whoosh, &whoosh_to_json, &whoosh_from_json_str, &whoosh_synthesize);
+    fncall5(visit, "precipitation", &mk_precipitation, &precipitation_to_json, &precipitation_from_json_str,
+      &precipitation_synthesize);
+    fncall5(visit, "foliage", &mk_foliage, &foliage_to_json, &foliage_from_json_str, &foliage_synthesize);
+    fncall5(visit, "bubble", &mk_bubble, &bubble_to_json, &bubble_from_json_str, &bubble_synthesize);
+    fncall5(visit, "friction", &mk_friction, &friction_to_json, &friction_from_json_str, &friction_synthesize);
+    fncall5(visit, "footstep", &mk_footstep, &footstep_to_json, &footstep_from_json_str, &footstep_synthesize);
+    fncall5(visit, "impact", &mk_impact, &impact_to_json, &impact_from_json_str, &impact_shatter);
+    fncall5(visit, "insect", &mk_insect, &insect_to_json, &insect_from_json_str, &insect_synthesize);
+    fncall5(visit, "underwater", &mk_underwater, &underwater_to_json, &underwater_from_json_str,
+      &underwater_synthesize);
+    fncall5(visit, "creak", &mk_creak, &creak_to_json, &creak_from_json_str, &creak_synthesize);
+    fncall5(visit, "wingflap", &mk_wingflap, &wingflap_to_json, &wingflap_from_json_str, &wingflap_synthesize);
+    fncall5(visit, "whistle", &mk_whistle, &whistle_to_json, &whistle_from_json_str, &whistle_synthesize);
+    fncall5(visit, "rain field", &mk_rain_field, &precipitation_field_to_json, &precipitation_field_from_json_str, 0);
+    fncall5(visit, "fire emitter", &mk_emitter, &fire_emitter_to_json, &fire_emitter_from_json_str, 0);
+    fncall5(visit, "wind field", &mk_wind_field, &wind_field_to_json, &wind_field_from_json_str, 0);
+    fncall5(visit, "uniform field", &mk_uniform_field, &wind_field_to_json, &wind_field_from_json_str, 0);
+    fncall5(visit, "modal bank", &mk_bank, &modal_bank_to_json, &modal_bank_from_json_str, 0);
+    fncall5(visit, "exciter", &mk_exciter, &exciter_to_json, &exciter_from_json_str, 0);
+    fncall5(visit, "voice pool", &mk_pool, &voice_pool_to_json, &voice_pool_from_json_str, 0);
+    fncall5(visit, "rng", &mk_rng, &rng_to_json, &rng_from_json_str, 0);
+    fncall5(visit, "dc blocker", &mk_dcblocker, &garjan_dcblocker_to_json, &garjan_dcblocker_from_json_str, 0);
+    fncall5(visit, "material properties", &mk_properties, &material_properties_to_json,
+      &material_properties_from_json_str, 0);
+    fncall5(visit, "mode config", &mk_mode_config, &material_mode_config_to_json,
+      &material_mode_config_from_json_str, 0);
+    fncall5(visit, "mode", &mk_modespec, &modal_modespec_to_json, &modal_modespec_from_json_str, 0);
+    fncall5(visit, "voice slot", &mk_slot, &voice_slot_to_json, &voice_slot_from_json_str, 0);
+    fncall5(visit, "precipitation builder", &mk_precipitation_builder, &precipitation_builder_to_json,
+      &precipitation_builder_from_json_str, 0);
+    fncall5(visit, "footstep builder", &mk_footstep_builder, &footstep_builder_to_json,
+      &footstep_builder_from_json_str, 0);
+    fncall5(visit, "friction builder", &mk_friction_builder, &friction_builder_to_json,
+      &friction_builder_from_json_str, 0);
+    fncall5(visit, "particle", &mk_particle, &precipitation_particle_to_json, &precipitation_particle_from_json_str, 0);
+    return 0;
+}

@@ -5,7 +5,7 @@
 
 ## Version
 
-**2.8.0** (2026-11-16). Per-release detail is in the
+**2.9.0** (2026-12-25). Per-release detail is in the
 [CHANGELOG](../../CHANGELOG.md); this file is current state only.
 
 The 2.x line so far: the Rust→Cyrius port (2.0.0), a toolchain and dependency
@@ -16,16 +16,20 @@ examples (2.1.0) — boundary validation (2.2.0, 2.4.0), serde live-state parity
 6.6.20 (2.5.3), 6.7.9 (2.6.0) and 6.7.18 (2.6.1), the roadmap's quick repairs (2.6.2), a
 third full audit sweep (2.6.3), and port closure (2.7.0, 2.8.0): the last Rust module, the
 items that waited on dhvani's pins, the Rust tests the port had dropped, the newest naad,
-hisab and goonj, and the standalone `ModalBank` and `Exciter` codecs.
+hisab and goonj, and the standalone `ModalBank` and `Exciter` codecs. 2.9.0 moves to
+cyrius 6.7.24, makes running out of memory an error code from every function garjan writes,
+stops an impact from allocating while it plays, gives the ten small types that had only
+derived codecs their own, and closes the two issues badal's bridge study filed. The derived
+codecs under a struct's own name are the exception to the first, see
+[`threat-model.md`](threat-model.md#failure-modes).
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`), still the newest release
-  at 2.8.0, as is every dependency below.
-- **Floor**: garjan's dep set builds and passes from cyrius 6.7.2. 6.7.1 fails inside
-  naad's bundle. Re-measured at 2.7.0.
-- **6.7.x syntax** is allowed in `src/` since 2.7.0, because the oldest consumer pin is
-  6.7.18.
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`).
+- **Floor**: garjan's dep set builds from cyrius **6.7.23**, measured at 2.9.0. 6.7.22
+  fails inside hisab 3.6.0. It was 6.7.2 through 2.8.0, so a consumer on an older pin
+  moves its pin first.
+- **6.7.x syntax** is allowed in `src/`, up to what 6.7.23 has.
 
 ## Source
 
@@ -35,85 +39,91 @@ hisab and goonj, and the standalone `ModalBank` and `Exciter` codecs.
   synthesizers (fire, weather=thunder/rain/wind, water, precipitation, bubble,
   impact, footstep, friction, creak, rolling, foliage, whoosh, whistle, cloth,
   insect, wingflap, underwater, surf, texture) + bridge, builder and soorat (visualization
-  data). Entry `src/main.cyr`; distlib bundle `dist/garjan.cyr`, 10,296 lines.
+  data). Entry `src/main.cyr`; distlib bundle `dist/garjan.cyr`, 10,815 lines.
 
 ## Tests
 
-- **35 suites** in `tests/*.tcyr`, **1,149 assertions, all green**.
+- **37 suites** in `tests/*.tcyr`, **2,534 assertions, all green**.
   `tests/garjan.tcyr` is the cross-module integration suite (512 of those),
   ported from `rust-old/tests/integration.rs`. `tests/soorat.tcyr` (90) ports
   `integration/soorat.rs`'s ten tests and pins the port's own choices.
   `tests/naad_failure.tcyr` replaces naad's `noise_new` for its whole binary, so it is a
-  suite of its own. Covers parity (incl. bit-exact PCG32), synthesis finiteness, energy
-  and audibility of every enum variant, and serde roundtrips. `cyrius test` runs them;
-  each also builds standalone.
+  suite of its own. `tests/allocation.tcyr` (757) and `tests/documents.tcyr` (418) hold
+  every kind of object to one rule, over the makers in `tests/kinds.cyr`. Covers parity
+  (incl. bit-exact PCG32), synthesis finiteness, energy and audibility of every enum
+  variant, and serde roundtrips. `cyrius test` runs them; each also builds standalone.
 - Cleanliness: `cyrius audit` exits 0 (fmt, lint, docs and tests all clean; CI
   does not run it), `cyrius build` warning-free, `cyrius vet` 0 missing (it lists
   `dist/garjan.cyr` as untrusted, as it did on 6.6.3), `cyrius distlib --check` in
   sync, 0 lines > 120 chars in `src/` or `tests/`.
-- **Fuzz**: `tests/garjan.fcyr` runs **27,611 cases** over **27 entry points** in about
+- **Fuzz**: `tests/garjan.fcyr` runs **29,617 cases** over **37 entry points** in about
   10 s on a quiet machine, each in a forked child with a time and memory limit. Hostile
-  documents go through all 27 `*_from_json_str` entry points (21 synths, the voice pool,
-  soorat's three fields, the modal bank and the exciter), including malformed numbers and
-  duplicate keys. An API stage feeds hostile f64 values and ids through every constructor,
-  setter, synthesize duration, particle count, grid size and exciter length. CI runs it, and releases gate on CI.
-- **Allocation failure**: at 2.7.0 a sweep refused each allocation of every synth
-  constructor in turn, 650 cases, and every one ended in `GARJAN_ERR_ALLOCATION`.
-  The sweep harness is not committed; the 2.6.3 audit has the method.
+  documents go through all 37 of garjan's `*_from_json_str` loaders (21 synths, the voice
+  pool, soorat's three fields, the modal bank, the exciter and the ten small types),
+  including malformed numbers and duplicate keys. An API stage feeds hostile f64 values and
+  ids through every constructor, setter, synthesize duration, particle count, grid size and
+  exciter length. CI runs it, and releases gate on CI.
+- **Allocation failure**: `tests/allocation.tcyr` refuses each allocation in turn while
+  each of 38 kinds of object is built, rendered, written and loaded, 26,895 refusals, and
+  refuses the caller's builder its growth at every byte of each document, 53,362 more.
+  Every one ends in `GARJAN_ERR_ALLOCATION`.
 - ⚠ **Verify formatting by running the formatter and diffing, not with
   `cyrius fmt --check`** — `--check` has reported a file clean that the
   formatter then rewrote (that false negative is what broke the `cyrius audit`
   fmt gate at 2.0.2). Diff against the toolchain's `cyrfmt <file>`, which prints the
-  canonical text: at 6.7.18 `cyrius fmt <file>` rewrites the file in place and prints
+  canonical text: `cyrius fmt <file>` rewrites the file in place and prints
   nothing. Formatting follows the 6.5.36 canon: continuation lines indent 2 spaces per
   open paren, 4 also accepted.
 - ⚠ **`cyrius build` does not regenerate `dist/`** — it compiles the stale
   bundle and still reports `OK`. Run `cyrius distlib` after any `src/` edit.
 - Benchmarks: **26 ops**, `cyrius bench tests/garjan.bcyr` — see
   [`../../BENCHMARKS.md`](../../BENCHMARKS.md). `insect` (swarm of 8) is the
-  slowest at ~30x real-time.
+  slowest, ~30x real-time on 6.7.18. On 2.9.0's pins the ops take 32% to 53% fewer CPU
+  cycles, median -44% and `insect` -53%. The times are not re-measured.
 - Examples: 5 runnable programs in [`../examples/`](../examples/).
-- Every `process_block` allocates nothing, pinned by test, and a `*_synthesize`
-  retains only its buffer and a small header (352,952 B per second of 44.1 kHz audio).
+- Every `process_block` allocates nothing, however long the block, pinned for all 21
+  synths by `tests/allocation.tcyr`. A `*_synthesize` retains only its buffer and a small
+  header (352,824 B per second of 44.1 kHz audio).
 
 ## Dependencies
 
 Declared in `cyrius.cyml`:
 
 - **stdlib** — syscalls, string, alloc, str, fmt, vec, io, args, assert, math,
-  ganita, bayan, bench, sakshi. bayan 1.11.1 and goonj pull in `slice`, `hashseed`,
-  `simd`, `chrono` and `lib/unicode/` through their bundles. sakshi (logging,
-  `src/logging.cyr`) is a stdlib leaf since 2.7.0, the 2.5.10 the toolchain folds.
-- **naad** 2.3.5 (noise/filter/LFO via the dist bundle)
-- **hisab** 3.5.0, **goonj** 2.3.2 (naad's transitive deps, resolved here)
+  ganita, bayan, bench, sakshi. bayan 1.11.7 and goonj pull in others, `slice`,
+  `hashseed`, `simd` and `chrono` among them, through their bundles. sakshi (logging,
+  `src/logging.cyr`) is a stdlib leaf since 2.7.0, the 2.7.1 the toolchain folds.
+- **naad** 2.3.6 (noise/filter/LFO via the dist bundle)
+- **hisab** 3.6.0, **goonj** 2.4.0 (naad's transitive deps, resolved here)
 
 These tags are what the dependencies themselves pin, so the flattened graph is
-consistent: naad 2.3.5 → hisab 3.5.0 + goonj 2.3.2; goonj 2.3.2 → hisab 3.5.0; all three
-pin cyrius 6.7.18. `lib/` is 45 files: 42 byte-identical to the 6.7.18 snapshot, plus the
+consistent: naad 2.3.6 → hisab 3.6.0 + goonj 2.4.0; goonj 2.4.0 → hisab 3.6.0; all three
+pin cyrius 6.7.24. `lib/` is 41 files: 38 byte-identical to the 6.7.24 snapshot, plus the
 naad, hisab and goonj bundles byte-identical to their tags.
-Symbol-collision audit: garjan's 540 top-level names (fn, var, const, struct) intersect
-every vendored file at zero, and dhvani's whole closure too: its 69 other bundles and its
-own source. The one collision found there, prani's `struct DcBlocker`, was fixed at 2.7.0
-by renaming garjan's to `GarjanDcBlocker`. Re-run both on any dep bump, since Cyrius gives
-no diagnostic for a duplicate top-level `var`.
+Symbol-collision audit: garjan's 578 top-level names (fn, var, const, struct) intersect
+every vendored file at zero, and dhvani's whole closure too: its 72 other vendored files
+and its own source. The one collision found there, prani's `struct DcBlocker`, was fixed at
+2.7.0 by renaming garjan's to `GarjanDcBlocker`. Re-run both on any dep bump, since Cyrius
+gives no diagnostic for a duplicate top-level `var`.
 
 ## Consumers
 
-- **dhvani** pins garjan 2.6.3 on cyrius 6.7.18, naad 2.3.3, hisab 3.4.1 and goonj 2.3.1,
-  and calls it from `src/environment.cyr`. The 2.8.0 bundle passes its environment (10),
-  bundle, bundle_synth, integration (41), integration_advanced (125), creature (12) and
-  mechanical (10) suites under those pins, and its main binary builds with no undefined
-  function and no duplicate garjan symbol. So it can take 2.8.0 without moving anything
-  else.
+- **dhvani** 2.11.3 pins garjan 2.8.0 on cyrius 6.7.18, naad 2.3.5, hisab 3.5.0 and goonj
+  2.3.2, and calls it from `src/environment.cyr`. 2.9.0 does not build on those pins (see
+  Floor above). A copy of dhvani with only its pins moved, to cyrius 6.7.24, naad 2.3.6,
+  hisab 3.6.0 and goonj 2.4.0, takes the 2.9.0 bundle with no change to its source: its
+  main binary builds with no undefined function and no duplicate garjan symbol, and its
+  environment (27), bundle (33), bundle_synth (2), integration (41), integration_advanced
+  (125), creature (12) and mechanical (23) suites pass.
 
-Expected: kiran, joshua, soorat (for the 2.7.0 field types, once its port finishes), and
-any AGNOS component needing environmental audio.
+Expected: kiran, joshua, and any AGNOS component needing environmental audio. soorat's port
+is done and does not use the 2.7.0 field types yet.
 
 ## Next
 
-The port is closed. Everything left waits on a decision (sample-changing performance) or on
-something outside this repository: [`roadmap.md`](roadmap.md). The upstream allocation defects still open are U2 to U4, in
-[`dependency-watch.md`](dependency-watch.md).
+The port is closed, no issue is open, and so is no upstream defect garjan knows of.
+Everything left waits on a decision (sample-changing performance) or on something outside
+this repository: [`roadmap.md`](roadmap.md).
 
 ## Port completeness
 

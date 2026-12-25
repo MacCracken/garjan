@@ -5,7 +5,8 @@
 # calls the synth constructor and returns its pointer or a negative code.
 # Builders are all-scalar/enum -> #derive(Serialize). Requires: precipitation,
 # footstep, friction synths + contact (TERRAIN_*/MOVEMENT_*/FRICTION_*) +
-# material (MATERIAL_*).
+# material (MATERIAL_*) + error (the JSON read helpers) + dsp
+# (garjan_validate_sample_rate).
 
 # ---- PrecipitationBuilder ----
 #derive(accessors)
@@ -49,6 +50,43 @@ fn precipitation_builder_build(b) {
       PrecipitationBuilder_sample_rate(b));
 }
 
+# Serializes a precipitation builder into str_builder `sb` as one flat object. Returns GARJAN_OK, or
+# GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn precipitation_builder_to_json(b, sb) {
+    if (PrecipitationBuilder_to_json_a(_sb_owner(sb), b, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores a precipitation builder from precipitation_builder_to_json's document. Returns a
+# pointer, GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing
+# member, one of the wrong type, or a sample rate or an id precipitation_new would refuse, or
+# GARJAN_ERR_ALLOCATION.
+#must_use
+fn precipitation_builder_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[32];    # the members, in struct order
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "sample_rate", wp));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "precip_type", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "stone_size", wp + 16));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "surface", wp + 24));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var vsr = garjan_validate_sample_rate(load64(wp));
+    if (garjan_is_err(vsr) == 1) { return vsr; }
+    if (garjan_enum_invalid(load64(wp + 8), PRECIP_SURFACE_RAIN) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (garjan_enum_invalid(load64(wp + 16), STONE_LARGE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (garjan_enum_invalid(load64(wp + 24), TERRAIN_WET) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var b = precipitation_builder_new(load64(wp));
+    if (garjan_is_err(b) == 1) { return b; }
+    PrecipitationBuilder_set_precip_type(b, load64(wp + 8));
+    PrecipitationBuilder_set_stone_size(b, load64(wp + 16));
+    PrecipitationBuilder_set_surface(b, load64(wp + 24));
+    return b;
+}
+
 # ---- FootstepBuilder ----
 #derive(accessors)
 #derive(Serialize)
@@ -85,6 +123,40 @@ fn footstep_builder_build(b) {
       FootstepBuilder_sample_rate(b));
 }
 
+# Serializes a footstep builder into str_builder `sb` as one flat object. Returns GARJAN_OK, or
+# GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn footstep_builder_to_json(b, sb) {
+    if (FootstepBuilder_to_json_a(_sb_owner(sb), b, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores a footstep builder from footstep_builder_to_json's document. Returns a
+# pointer, GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing
+# member, one of the wrong type, or a sample rate or an id footstep_new would refuse, or
+# GARJAN_ERR_ALLOCATION.
+#must_use
+fn footstep_builder_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[24];    # the members, in struct order
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "sample_rate", wp));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "terrain", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "movement", wp + 16));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var vsr = garjan_validate_sample_rate(load64(wp));
+    if (garjan_is_err(vsr) == 1) { return vsr; }
+    if (garjan_enum_invalid(load64(wp + 8), TERRAIN_WET) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (garjan_enum_invalid(load64(wp + 16), MOVEMENT_JUMP_LAND) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var b = footstep_builder_new(load64(wp));
+    if (garjan_is_err(b) == 1) { return b; }
+    FootstepBuilder_set_terrain(b, load64(wp + 8));
+    FootstepBuilder_set_movement(b, load64(wp + 16));
+    return b;
+}
+
 # ---- FrictionBuilder ----
 #derive(accessors)
 #derive(Serialize)
@@ -119,4 +191,38 @@ fn friction_builder_build(b) {
       FrictionBuilder_friction_type(b),
       FrictionBuilder_surface(b),
       FrictionBuilder_sample_rate(b));
+}
+
+# Serializes a friction builder into str_builder `sb` as one flat object. Returns GARJAN_OK, or
+# GARJAN_ERR_ALLOCATION, after which `sb` may hold part of it.
+#must_use
+fn friction_builder_to_json(b, sb) {
+    if (FrictionBuilder_to_json_a(_sb_owner(sb), b, sb) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return GARJAN_OK;
+}
+
+# Restores a friction builder from friction_builder_to_json's document. Returns a
+# pointer, GARJAN_ERR_INVALID_PARAMETER for a document garjan_json_open refuses, a missing
+# member, one of the wrong type, or a sample rate or an id friction_new would refuse, or
+# GARJAN_ERR_ALLOCATION.
+#must_use
+fn friction_builder_from_json_str(json) {
+    var root = garjan_json_checked_root(json);
+    if (garjan_is_err(root) == 1) { return root; }
+    var w[24];    # the members, in struct order
+    var wp = &w;
+    var bad = 0;
+    bad = bad + garjan_is_err(garjan_json_read_f64(root, "sample_rate", wp));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "friction_type", wp + 8));
+    bad = bad + garjan_is_err(garjan_json_read_int(root, "surface", wp + 16));
+    if (bad > 0) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var vsr = garjan_validate_sample_rate(load64(wp));
+    if (garjan_is_err(vsr) == 1) { return vsr; }
+    if (garjan_enum_invalid(load64(wp + 8), FRICTION_GRIND) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    if (garjan_enum_invalid(load64(wp + 16), MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
+    var b = friction_builder_new(load64(wp));
+    if (garjan_is_err(b) == 1) { return b; }
+    FrictionBuilder_set_friction_type(b, load64(wp + 8));
+    FrictionBuilder_set_surface(b, load64(wp + 16));
+    return b;
 }

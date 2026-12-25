@@ -54,7 +54,7 @@ fn main() {
 
     print("Weather scene: ", 15);
     println_int(num);
-    print("  peak = ", 10); fmt_float(peak, 4); println("");
-    print("  rms  = ", 10); fmt_float(rms, 4); println("");
+    print("  peak = ", 9); fmt_float(peak, 4); println("");
+    print("  rms  = ", 9); fmt_float(rms, 4); println("");
     return 0;
 }

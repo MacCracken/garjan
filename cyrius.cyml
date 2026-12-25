@@ -5,7 +5,7 @@ description = "garjan — environmental & nature sound synthesis (thunder, rain,
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/garjan"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
@@ -59,16 +59,16 @@ modules = [
 
 # stdlib: alloc/vec/str for heap+buffers; math (clamp/min/max/lerp/F64_*) +
 # ganita for f64_pow (garjan's only direct ganita call) AND, more importantly,
-# for the 15 symbols hisab needs (ganita_f64_acos/atan2/cosh/hypot/pow/sinh + the
-# ganita_mat_* linear-algebra family), goonj's 6 and naad's 3 -- dropping it breaks the deps,
-# not garjan's own code. NOTE sin/cos/exp/sqrt/abs are cycc INTRINSICS, not
+# for the 27 symbols hisab needs (the correctly rounded ganita_f64_*_cr and ganita_f32_*_cr
+# forms + the ganita_mat_* linear-algebra family), goonj's 6 and naad's 3 -- dropping it
+# breaks the deps, not garjan's own code. NOTE sin/cos/exp/sqrt/abs are cycc INTRINSICS, not
 # ganita: verify with `grep -l '^fn f64_sin(' lib/*.cyr` (no match). bayan
 # (JSON parse) + fmt + str drive the `#derive(Serialize)` codec; bench for
 # .bcyr harnesses; assert for .tcyr. sakshi (logging) is a stdlib leaf: garjan
 # calls it directly (src/logging.cyr -> sakshi_warn/info/debug/error/fatal), the
 # layer the Rust crate gated behind `tracing`. It was a `[deps.sakshi]` package
-# through 2.6.3; hisab 3.4.2 dropped that package, and 6.7.18 folds sakshi 2.5.10,
-# the same bytes.
+# through 2.6.3, and hisab 3.4.2 dropped that package. The toolchain folds it (6.7.24
+# folds sakshi 2.7.1).
 [deps]
 stdlib = [
     "syscalls",
@@ -93,20 +93,20 @@ stdlib = [
 # hisab + goonj + sakshi symbols, resolved from THIS manifest.
 [deps.naad]
 git = "https://github.com/MacCracken/naad.git"
-tag = "2.3.5"
+tag = "2.3.6"
 modules = ["dist/naad.cyr"]
 
 # hisab — math/geometry. Referenced by naad's bundle (HVec3/HComplex/FFT/
 # ganita least-squares). Pinned to the tag naad and goonj themselves consume.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.5.0"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 # goonj — acoustics engine. Referenced by naad's acoustics/* modules
 # (present in the monolithic bundle). Its `dist/goonj.deps` sidecar names the
-# sakshi and simd stdlib leaves. 2.3.2's BVH query needs hisab >= 3.4.2.
+# sakshi and simd stdlib leaves.
 [deps.goonj]
 git = "https://github.com/MacCracken/goonj.git"
-tag = "2.3.2"
+tag = "2.4.0"
 modules = ["dist/goonj.cyr"]
