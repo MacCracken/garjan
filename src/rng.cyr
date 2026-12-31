@@ -35,7 +35,13 @@ fn rng_next_u32(self) {
 # Seed the generator (PCG32 seeding: two warm-up draws around a state bump).
 #must_use
 fn rng_new(seed) {
-    var self = garjan_alloc(sizeof(Rng));
+    return rng_new_a(default_alloc(), seed);
+}
+
+# rng_new_a -- the same generator, out of the Allocator `al`.
+#must_use
+fn rng_new_a(al, seed) {
+    var self = garjan_alloc_a(al, sizeof(Rng));
     if (garjan_is_err(self) == 1) { return self; }
     rng_seed(self, seed);
     return self;

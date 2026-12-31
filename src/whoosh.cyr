@@ -50,12 +50,14 @@ struct Whoosh {
     noise_gen;
     hi_filter;
     lo_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components from sample_rate + brightness/low_content.
 # Shared by whoosh_new and whoosh_from_json_str. Returns GARJAN_OK or a
 # negative code if a naad constructor rejects its params.
 fn whoosh_build_naad(self) {
+    var al = Whoosh_al(self);
     var sr = Whoosh_sample_rate(self);
     var brightness = Whoosh_brightness(self);
     var low_content = Whoosh_low_content(self);
@@ -63,17 +65,17 @@ fn whoosh_build_naad(self) {
     # hi_filter: highpass, freq = clamp(brightness*4000, 200, 8000), q = 0.7
     var hi_freq = f64_clamp(f64_mul(brightness, f64_from(4000)), f64_from(200), f64_from(8000));
     var hi_q = f64_div(f64_from(7), f64_from(10));
-    var hf = filter_biquad_new(NAAD_FILTER_HIGHPASS, sr, hi_freq, hi_q);
+    var hf = _garjan_biquad_new_a(al, NAAD_FILTER_HIGHPASS, sr, hi_freq, hi_q);
     if (garjan_is_err(hf) == 1) { return garjan_map_naad_error(hf); }
 
     # lo_filter: lowpass, freq = clamp(300 + low_content*500, 100, 1000), q = 0.5
     var lo_freq = f64_clamp(f64_add(f64_from(300), f64_mul(low_content, f64_from(500))), f64_from(100), f64_from(1000));
-    var lf = filter_biquad_new(NAAD_FILTER_LOWPASS, sr, lo_freq, F64_HALF);
+    var lf = _garjan_biquad_new_a(al, NAAD_FILTER_LOWPASS, sr, lo_freq, F64_HALF);
     if (garjan_is_err(lf) == 1) { return garjan_map_naad_error(lf); }
 
     Whoosh_set_hi_filter(self, hf);
     Whoosh_set_lo_filter(self, lf);
-    var ga_ng1 = garjan_noise_new(NOISE_PINK, 1111);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_PINK, 1111);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Whoosh_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -82,19 +84,27 @@ fn whoosh_build_naad(self) {
 # Creates a new whoosh synthesizer. Returns a pointer or a negative code.
 #must_use
 fn whoosh_new(whoosh_type, sample_rate) {
+    return whoosh_new_a(default_alloc(), whoosh_type, sample_rate);
+}
+
+# whoosh_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn whoosh_new_a(al, whoosh_type, sample_rate) {
     if (garjan_enum_invalid(whoosh_type, WHOOSH_THROW) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var cfg = aero_whoosh_config(whoosh_type);
+    var cfg = aero_whoosh_config_a(al, whoosh_type);
     if (garjan_is_err(cfg) == 1) { return cfg; }
     var env_dur = WhooshConfig_duration(cfg);
     var brightness = WhooshConfig_brightness(cfg);
     var low_content = WhooshConfig_low_freq(cfg);
     var envelope_samples = f64_to(f64_mul(env_dur, sample_rate));
 
-    var self = garjan_alloc(sizeof(Whoosh));
+    var self = garjan_alloc_a(al, sizeof(Whoosh));
     if (garjan_is_err(self) == 1) { return self; }
+    Whoosh_set_al(self, al);
     Whoosh_set_whoosh_type(self, whoosh_type);
     Whoosh_set_sample_rate(self, sample_rate);
     Whoosh_set_sample_position(self, 0);
@@ -105,10 +115,10 @@ fn whoosh_new(whoosh_type, sample_rate) {
     Whoosh_set_trigger_position(self, 0);
     # speed default = 0.5
     Whoosh_set_speed(self, F64_HALF);
-    var ga_rng1 = rng_new(1111);
+    var ga_rng1 = rng_new_a(al, 1111);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Whoosh_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Whoosh_set_dc_blocker(self, ga_dcb2);
 
@@ -189,7 +199,7 @@ fn whoosh_process_block(self, output) {
 # the vec pointer, or a negative code on invalid duration.
 #must_use
 fn whoosh_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Whoosh_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Whoosh_al(self), Whoosh_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     whoosh_trigger(self);
     whoosh_process_block(self, output);
@@ -250,6 +260,7 @@ fn whoosh_from_json_str(json) {
     if (garjan_enum_invalid(WhooshParams_whoosh_type(p), WHOOSH_THROW) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Whoosh));
     if (garjan_is_err(self) == 1) { return self; }
+    Whoosh_set_al(self, default_alloc());
     Whoosh_set_whoosh_type(self, WhooshParams_whoosh_type(p));
     Whoosh_set_sample_rate(self, WhooshParams_sample_rate(p));
     Whoosh_set_sample_position(self, WhooshParams_sample_position(p));

@@ -31,7 +31,7 @@ frozen at [`rust-old/`](rust-old/) as the parity oracle. There is no cargo here.
 cyrius deps                              # resolve + vendor dependencies
 cyrius distlib                           # REGENERATE dist/ -- see the trap below
 cyrius build src/main.cyr build/garjan   # must be WARNING-clean, not just OK
-cyrius test                              # 38 suites
+cyrius test                              # 39 suites
 cyrius fuzz
 cyrius audit                             # fmt / lint / docs / tests / bench
 ```
@@ -62,6 +62,11 @@ Three traps that have each bitten this project:
   and `garjan_sb_*`, or take a vec's whole room first (`vec_with_capacity`): the
   stdlib's plain appends end the process when memory runs out
   ([ADR-0005](docs/adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)).
+- **A constructor's code is in its form with an Allocator**, `x_new_a(al, ...)`, which asks `al`
+  for everything (`garjan_alloc_a`, `garjan_vec_push_a`). `x_new` calls it with
+  `default_alloc()`. A synth keeps `al` in its last field, and what it makes later comes from
+  there. Add both to `tests/allocator.tcyr`
+  ([ADR-0018](docs/adr/0018-constructors-take-an-allocator.md)).
 - **Validate enum ids** with `garjan_enum_invalid` in any new constructor that
   takes one. Ported Rust enums are plain integers, so an unvalidated id falls
   through an `if`/`elif` chain's final `else` and silently selects the last
@@ -79,7 +84,7 @@ Three traps that have each bitten this project:
 
 **The test suite hardly verifies sample values** — it asserts finiteness,
 energy and serde round-trips, and the exact bits of eleven renders
-(`tests/portable_bits.tcyr`). An optimization can pass all 38 suites while
+(`tests/portable_bits.tcyr`). An optimization can pass all 39 suites while
 silently changing the audio. Use the bit-exactness oracle:
 
 ```sh

@@ -57,6 +57,7 @@ struct AmbientTexture {
     mid_filter;
     high_filter;
     mod_lfo;
+    al;    # the Allocator all of it comes from
 }
 
 # Modulation LFO rate (Hz) for a texture type. Ports the mod_rate match.
@@ -74,33 +75,34 @@ fn texture_mod_rate(texture_type) {
 # texture_new and texture_from_json_str. Returns GARJAN_OK or a negative code
 # if a naad constructor rejects its params.
 fn texture_build_naad(self) {
+    var al = AmbientTexture_al(self);
     var sr = AmbientTexture_sample_rate(self);
 
     # low: brown noise through lowpass 300 Hz, Q 0.7.
-    var lf = filter_biquad_new(NAAD_FILTER_LOWPASS, sr, f64_from(300), f64_div(f64_from(7), f64_from(10)));
+    var lf = _garjan_biquad_new_a(al, NAAD_FILTER_LOWPASS, sr, f64_from(300), f64_div(f64_from(7), f64_from(10)));
     if (garjan_is_err(lf) == 1) { return garjan_map_naad_error(lf); }
     # mid: pink noise through bandpass 1500 Hz, Q 1.0.
-    var mf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, f64_from(1500), F64_ONE);
+    var mf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, f64_from(1500), F64_ONE);
     if (garjan_is_err(mf) == 1) { return garjan_map_naad_error(mf); }
     # high: white noise through highpass 4000 Hz, Q 0.7.
-    var hf = filter_biquad_new(NAAD_FILTER_HIGHPASS, sr, f64_from(4000), f64_div(f64_from(7), f64_from(10)));
+    var hf = _garjan_biquad_new_a(al, NAAD_FILTER_HIGHPASS, sr, f64_from(4000), f64_div(f64_from(7), f64_from(10)));
     if (garjan_is_err(hf) == 1) { return garjan_map_naad_error(hf); }
 
     var rate = texture_mod_rate(AmbientTexture_texture_type(self));
-    var lfo = modulation_lfo_new(MODULATION_LFO_SINE, rate, sr);
+    var lfo = _garjan_lfo_new_a(al, MODULATION_LFO_SINE, rate, sr);
     if (garjan_is_err(lfo) == 1) { return garjan_map_naad_error(lfo); }
 
     AmbientTexture_set_low_filter(self, lf);
     AmbientTexture_set_mid_filter(self, mf);
     AmbientTexture_set_high_filter(self, hf);
     AmbientTexture_set_mod_lfo(self, lfo);
-    var ga_ng1 = garjan_noise_new(NOISE_BROWN, 9001);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_BROWN, 9001);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     AmbientTexture_set_low_noise(self, ga_ng1);
-    var ga_ng2 = garjan_noise_new(NOISE_PINK, 9002);
+    var ga_ng2 = garjan_noise_new_a(al, NOISE_PINK, 9002);
     if (garjan_is_err(ga_ng2) == 1) { return ga_ng2; }
     AmbientTexture_set_mid_noise(self, ga_ng2);
-    var ga_ng3 = garjan_noise_new(NOISE_WHITE, 9003);
+    var ga_ng3 = garjan_noise_new_a(al, NOISE_WHITE, 9003);
     if (garjan_is_err(ga_ng3) == 1) { return ga_ng3; }
     AmbientTexture_set_high_noise(self, ga_ng3);
     return GARJAN_OK;
@@ -109,21 +111,29 @@ fn texture_build_naad(self) {
 # Creates a new ambient texture. Returns a pointer or a negative code.
 #must_use
 fn texture_new(texture_type, level, sample_rate) {
+    return texture_new_a(default_alloc(), texture_type, level, sample_rate);
+}
+
+# texture_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn texture_new_a(al, texture_type, level, sample_rate) {
     if (garjan_enum_invalid(texture_type, TEXTURE_TYPE_NIGHT) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
     var lvl = f64_clamp(level, 0, F64_ONE);
 
-    var self = garjan_alloc(sizeof(AmbientTexture));
+    var self = garjan_alloc_a(al, sizeof(AmbientTexture));
     if (garjan_is_err(self) == 1) { return self; }
+    AmbientTexture_set_al(self, al);
     AmbientTexture_set_texture_type(self, texture_type);
     AmbientTexture_set_level(self, lvl);
     AmbientTexture_set_sample_rate(self, sample_rate);
     AmbientTexture_set_sample_position(self, 0);
-    var ga_rng1 = rng_new(9001);
+    var ga_rng1 = rng_new_a(al, 9001);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     AmbientTexture_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     AmbientTexture_set_dc_blocker(self, ga_dcb2);
     var b = texture_build_naad(self);
@@ -134,7 +144,13 @@ fn texture_new(texture_type, level, sample_rate) {
 # Alias matching Rust's AmbientTexture::new — same signature/behaviour.
 #must_use
 fn ambient_texture_new(texture_type, level, sample_rate) {
-    return texture_new(texture_type, level, sample_rate);
+    return ambient_texture_new_a(default_alloc(), texture_type, level, sample_rate);
+}
+
+# ambient_texture_new_a -- the same synth, out of the Allocator `al`.
+#must_use
+fn ambient_texture_new_a(al, texture_type, level, sample_rate) {
+    return texture_new_a(al, texture_type, level, sample_rate);
 }
 
 # Band mix ratios (low, mid, high) for a texture type, written into the
@@ -237,7 +253,7 @@ fn texture_process_block(self, output) {
 # Returns the vec pointer, or a negative code on invalid duration.
 #must_use
 fn texture_synthesize(self, duration) {
-    var output = garjan_synth_buffer(AmbientTexture_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(AmbientTexture_al(self), AmbientTexture_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     texture_process_block(self, output);
     return output;
@@ -298,6 +314,7 @@ fn texture_from_json_str(json) {
     }
     var self = garjan_alloc(sizeof(AmbientTexture));
     if (garjan_is_err(self) == 1) { return self; }
+    AmbientTexture_set_al(self, default_alloc());
     AmbientTexture_set_texture_type(self, AmbientTextureParams_texture_type(p));
     AmbientTexture_set_level(self, f64_clamp(AmbientTextureParams_level(p), 0, F64_ONE));
     AmbientTexture_set_sample_rate(self, AmbientTextureParams_sample_rate(p));

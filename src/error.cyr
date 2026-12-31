@@ -68,7 +68,13 @@ fn garjan_err_name(code) {
 # garjan_log_error call here would break those builds.
 #must_use
 fn garjan_alloc(size) {
-    var p = alloc(size);
+    return garjan_alloc_a(default_alloc(), size);
+}
+
+# garjan_alloc_a -- the same, out of the Allocator `al` (ADR-0018).
+#must_use
+fn garjan_alloc_a(al, size) {
+    var p = alloc_via(al, size);
     if (p == 0) { return GARJAN_ERR_ALLOCATION; }
     return p;
 }
@@ -86,7 +92,12 @@ fn garjan_alloc(size) {
 
 # Appends `x` to vec `v`.
 fn garjan_vec_push(v, x) {
-    if (vec_push_a(default_alloc(), v, x) < 0) { return GARJAN_ERR_ALLOCATION; }
+    return garjan_vec_push_a(default_alloc(), v, x);
+}
+
+# Appends `x` to vec `v`, which grows in the Allocator `al`.
+fn garjan_vec_push_a(al, v, x) {
+    if (vec_push_a(al, v, x) < 0) { return GARJAN_ERR_ALLOCATION; }
     return GARJAN_OK;
 }
 

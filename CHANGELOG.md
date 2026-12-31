@@ -5,6 +5,63 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.2] - 2026-12-31 - Synths in the memory of the caller
+
+Every constructor takes an `Allocator`, so a synth's memory can come back, also in a program that
+has started threads. That closes the issue kiran filed. No sample changes, no name goes, no
+signature changes, and no pin moves: cyrius 6.7.24, naad 2.3.6, hisab 3.6.0 and goonj 2.4.0, with
+cyrius 6.7.23 as a consumer's floor.
+
+### Added
+
+- **`..._a(al, ...)` beside every constructor**
+  ([ADR-0018](docs/adr/0018-constructors-take-an-allocator.md),
+  [issue](docs/development/issues/archived/2026-12-31-constructors-that-take-an-allocator.md)). All
+  a synth needs comes from the Allocator `al`, then and later, and comes back when that is reset.
+  `alloc()` keeps everything until the program ends, and `alloc_push`, which can lead it elsewhere,
+  refuses for good once a thread has started. The plain names pass `default_alloc()`.
+  - synths: `fire_new_a`, `thunder_new_a`, `rain_new_a`, `wind_new_a`, `water_new_a`,
+    `precipitation_new_a`, `bubble_new_a`, `impact_new_a`, `impact_new_interaction_a`,
+    `footstep_new_a`, `friction_new_a`, `creak_new_a`, `rolling_new_a`, `foliage_new_a`,
+    `whoosh_new_a`, `whistle_new_a`, `cloth_new_a`, `insect_new_a`, `insect_new_swarm_a`,
+    `wingflap_new_a`, `underwater_new_a`, `surf_new_a`, `texture_new_a`, `ambient_texture_new_a`
+  - builders: `precipitation_builder_new_a`, `footstep_builder_new_a`, `friction_builder_new_a`,
+    and `..._builder_build_a(al, b)` of each
+  - parts: `rng_new_a`, `garjan_dcblocker_new_a`, `garjan_noise_new_a`, `exciter_new_a`,
+    `modal_bank_new_a`, `modal_modespec_new_a`, `generate_modes_a`, `material_properties_new_a`,
+    `material_properties_a`, `material_mode_config_new_a`, `material_mode_config_a`,
+    `terrain_noise_config_a`, `movement_config_a`, `aero_whoosh_config_a`, `aero_whistle_config_a`,
+    `aero_cloth_config_a`, `creature_insect_config_a`, `creature_bubble_config_a`,
+    `stone_size_config_a`, `voice_slot_new_a`, `voice_pool_new_a`
+  - helpers: `garjan_alloc_a`, `garjan_vec_push_a`, `garjan_vec_zeros_a`, `garjan_synth_buffer_a`
+- **A synth keeps its Allocator** in a new last field, `al`, and `*_synthesize` takes its output from
+  it. A synth that was loaded from a document belongs to the global heap, as before.
+- `tests/allocator.tcyr`, 1,691 assertions. Every type of each synth is built, played and rendered
+  out of bytes that arrive full of 0x41, while `alloc_used()` stands still, and has the bits of the
+  plain form. Each request is refused in turn, alone and with all after it, 6,846 refusals, and each
+  is `GARJAN_ERR_ALLOCATION`. Then ten of each are built in one arena after a thread has started.
+
+### Changed
+
+- **garjan builds naad's four parts itself**: the noise generator, the biquad, the state variable
+  filter and the LFO, because the constructors of naad 2.3.6 only know `alloc()`. The suite holds
+  each to naad's own, word for word. naad 2.3.9 has such forms, and with that pin the copies go.
+- `tests/naad_failure.tcyr` replaces garjan's builder of a noise generator, where it replaced naad's.
+  It asks for the same as before.
+- The tests take `thread` from the stdlib, through `[test] stdlib`. The library and its bundle don't.
+
+### Verified
+
+- The sound of every type of every synth, 151 renders and 20,744,457 samples from blocks and
+  `*_synthesize`, is 2.9.1's, bit for bit.
+- 39 suites, 4,244 assertions, on x86_64 and on aarch64 under qemu, and `tests/allocator.tcyr` on
+  Windows under wine. `cyrius fuzz` and `cyrius audit` pass, and the build prints no warning.
+- `tests/allocator.tcyr` was tried on 378 copies of garjan with one use or check of an Allocator
+  undone in each. It fails on all but five, in which the change can't be seen (a filter's
+  coefficient set to 0 just before it is worked out).
+- **What still takes `alloc()`**: the loaders and writers (`*_from_json_str`, `*_to_json`), soorat's
+  fields, and `texture_band_mix`.
+
 ## [2.9.1] - 2026-12-31 - The same bits on every target
 
 A sound has the same bits on x86_64, Windows and aarch64. **On x86_64 the last digits of some

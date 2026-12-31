@@ -52,36 +52,39 @@ struct Cloth {
     modal_bank;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the reconstructable components (modal bank + naad noise/filter)
 # from cloth_type + sample_rate. Shared by cloth_new and cloth_from_json_str.
 # Returns GARJAN_OK, or a negative code if a constructor rejects its params.
 fn cloth_build_naad(self) {
+    var al = Cloth_al(self);
     var sr = Cloth_sample_rate(self);
     var use_modal = Cloth_use_modal(self);
 
     # Modal resonance for heavy cloth (Sail): Fabric material, generate_modes.
     var bank = 0;
     if (use_modal == 1) {
-        var props = material_properties(MATERIAL_FABRIC);
+        var props = material_properties_a(al, MATERIAL_FABRIC);
         if (garjan_is_err(props) == 1) { return props; }
-        var mode_cfg = material_mode_config(MATERIAL_FABRIC);
+        var mode_cfg = material_mode_config_a(al, MATERIAL_FABRIC);
         if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
-        var specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg),
+        var specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg),
           MaterialModeConfig_mode_count(mode_cfg),
           MaterialModeConfig_damping_factor(mode_cfg));
         if (garjan_is_err(specs) == 1) { return specs; }
-        bank = modal_bank_new(specs, sr);
+        bank = modal_bank_new_a(al, specs, sr);
         if (garjan_is_err(bank) == 1) { return bank; }
     }
     Cloth_set_modal_bank(self, bank);
 
     # naad: white noise generator + bandpass shape filter (Q = 1.5).
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 6666);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 6666);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Cloth_set_noise_gen(self, ga_ng1);
-    var sf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, Cloth_filter_freq(self), f64_div(f64_from(15), f64_from(10)));
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, Cloth_filter_freq(self),
+      f64_div(f64_from(15), f64_from(10)));
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Cloth_set_shape_filter(self, sf);
     return GARJAN_OK;
@@ -90,18 +93,26 @@ fn cloth_build_naad(self) {
 # Creates a new cloth flapping synthesizer. Returns a pointer or negative code.
 #must_use
 fn cloth_new(cloth_type, sample_rate) {
+    return cloth_new_a(default_alloc(), cloth_type, sample_rate);
+}
+
+# cloth_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn cloth_new_a(al, cloth_type, sample_rate) {
     if (garjan_enum_invalid(cloth_type, CLOTH_TARP) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
-    var config = aero_cloth_config(cloth_type);
+    var config = aero_cloth_config_a(al, cloth_type);
     if (garjan_is_err(config) == 1) { return config; }
     var base_flap_rate = ClothConfig_flap_rate(config);
     var amplitude = ClothConfig_amplitude(config);
     var filter_freq = ClothConfig_filter_freq(config);
     var use_modal = ClothConfig_use_modal(config);
 
-    var self = garjan_alloc(sizeof(Cloth));
+    var self = garjan_alloc_a(al, sizeof(Cloth));
     if (garjan_is_err(self) == 1) { return self; }
+    Cloth_set_al(self, al);
     Cloth_set_cloth_type(self, cloth_type);
     Cloth_set_sample_rate(self, sample_rate);
     Cloth_set_sample_position(self, 0);
@@ -110,10 +121,10 @@ fn cloth_new(cloth_type, sample_rate) {
     Cloth_set_wind_speed(self, 0);
     Cloth_set_filter_freq(self, filter_freq);
     Cloth_set_use_modal(self, use_modal);
-    var ga_rng1 = rng_new(6666);
+    var ga_rng1 = rng_new_a(al, 6666);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Cloth_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Cloth_set_dc_blocker(self, ga_dcb2);
     var b = cloth_build_naad(self);
@@ -242,7 +253,7 @@ fn cloth_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn cloth_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Cloth_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Cloth_al(self), Cloth_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     cloth_process_block(self, output);
     return output;
@@ -300,6 +311,7 @@ fn cloth_from_json_str(json) {
     if (garjan_enum_invalid(ClothParams_cloth_type(p), CLOTH_TARP) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Cloth));
     if (garjan_is_err(self) == 1) { return self; }
+    Cloth_set_al(self, default_alloc());
     var cloth_type = ClothParams_cloth_type(p);
     Cloth_set_cloth_type(self, cloth_type);
     Cloth_set_sample_rate(self, ClothParams_sample_rate(p));

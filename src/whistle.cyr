@@ -50,6 +50,7 @@ struct Whistle {
     noise_gen;
     resonance_filter;
     pitch_lfo;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components from sample_rate + source params. Shared by
@@ -57,21 +58,22 @@ struct Whistle {
 # if a naad constructor rejects its params. The resonance filter Q mirrors the
 # Rust: (base_freq / bandwidth.max(1.0)).clamp(0.5, 50.0).
 fn whistle_build_naad(self) {
+    var al = Whistle_al(self);
     var sr = Whistle_sample_rate(self);
     var base_freq = Whistle_base_freq(self);
     var bandwidth = Whistle_bandwidth(self);
 
     var q = f64_clamp(f64_div(base_freq, f64_max(bandwidth, F64_ONE)), F64_HALF, f64_from(50));
-    var rf = filter_svf_new(base_freq, q, sr);
+    var rf = _garjan_svf_new_a(al, base_freq, q, sr);
     if (garjan_is_err(rf) == 1) { return garjan_map_naad_error(rf); }
 
     # pitch LFO: sine, 3.0 Hz.
-    var lfo = modulation_lfo_new(MODULATION_LFO_SINE, f64_from(3), sr);
+    var lfo = _garjan_lfo_new_a(al, MODULATION_LFO_SINE, f64_from(3), sr);
     if (garjan_is_err(lfo) == 1) { return garjan_map_naad_error(lfo); }
 
     Whistle_set_resonance_filter(self, rf);
     Whistle_set_pitch_lfo(self, lfo);
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 2222);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 2222);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Whistle_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -80,15 +82,23 @@ fn whistle_build_naad(self) {
 # Creates a new wind whistle synthesizer. Returns a pointer or a negative code.
 #must_use
 fn whistle_new(source, sample_rate) {
+    return whistle_new_a(default_alloc(), source, sample_rate);
+}
+
+# whistle_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn whistle_new_a(al, source, sample_rate) {
     if (garjan_enum_invalid(source, WHISTLE_WIRE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var cfg = aero_whistle_config(source);
+    var cfg = aero_whistle_config_a(al, source);
     if (garjan_is_err(cfg) == 1) { return cfg; }
 
-    var self = garjan_alloc(sizeof(Whistle));
+    var self = garjan_alloc_a(al, sizeof(Whistle));
     if (garjan_is_err(self) == 1) { return self; }
+    Whistle_set_al(self, al);
     Whistle_set_source(self, source);
     Whistle_set_sample_rate(self, sample_rate);
     Whistle_set_sample_position(self, 0);
@@ -96,10 +106,10 @@ fn whistle_new(source, sample_rate) {
     Whistle_set_bandwidth(self, WhistleConfig_bandwidth(cfg));
     Whistle_set_noise_mix(self, WhistleConfig_noise_mix(cfg));
     Whistle_set_wind_speed(self, 0);
-    var ga_rng1 = rng_new(2222);
+    var ga_rng1 = rng_new_a(al, 2222);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Whistle_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Whistle_set_dc_blocker(self, ga_dcb2);
     var b = whistle_build_naad(self);
@@ -170,7 +180,7 @@ fn whistle_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn whistle_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Whistle_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Whistle_al(self), Whistle_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     whistle_process_block(self, output);
     return output;
@@ -228,6 +238,7 @@ fn whistle_from_json_str(json) {
     if (garjan_enum_invalid(WhistleParams_source(p), WHISTLE_WIRE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Whistle));
     if (garjan_is_err(self) == 1) { return self; }
+    Whistle_set_al(self, default_alloc());
     Whistle_set_source(self, WhistleParams_source(p));
     Whistle_set_sample_rate(self, WhistleParams_sample_rate(p));
     Whistle_set_sample_position(self, WhistleParams_sample_position(p));

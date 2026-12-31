@@ -44,8 +44,14 @@ struct TerrainNoiseConfig { noise_type; filter_freq; filter_q; highpass; amplitu
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn terrain_noise_config(t) {
+    return terrain_noise_config_a(default_alloc(), t);
+}
+
+# terrain_noise_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn terrain_noise_config_a(al, t) {
     if (garjan_enum_invalid(t, TERRAIN_WET) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(TerrainNoiseConfig));
+    var c = garjan_alloc_a(al, sizeof(TerrainNoiseConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (t == TERRAIN_GRAVEL) {
         TerrainNoiseConfig_set_noise_type(c, CONTACT_NOISE_PINK);
@@ -114,8 +120,14 @@ struct MovementConfig { step_interval; force; excitation_duration; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn movement_config(m) {
+    return movement_config_a(default_alloc(), m);
+}
+
+# movement_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn movement_config_a(al, m) {
     if (garjan_enum_invalid(m, MOVEMENT_JUMP_LAND) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(MovementConfig));
+    var c = garjan_alloc_a(al, sizeof(MovementConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (m == MOVEMENT_WALK) {
         MovementConfig_set_step_interval(c, F64_HALF);

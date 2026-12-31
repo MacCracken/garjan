@@ -47,6 +47,7 @@ struct Bubble {
     rng;
     dc_blocker;
     noise_gen;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad noise generator (white, seed 4040). Shared by
@@ -55,7 +56,8 @@ struct Bubble {
 # fail, so this always returns
 # GARJAN_OK; kept for structural parity with the other synths.
 fn bubble_build_naad(self) {
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 4040);
+    var al = Bubble_al(self);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 4040);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Bubble_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -64,14 +66,22 @@ fn bubble_build_naad(self) {
 # Creates a new bubble synthesizer. Returns a pointer or a negative code.
 #must_use
 fn bubble_new(bubble_type, sample_rate) {
+    return bubble_new_a(default_alloc(), bubble_type, sample_rate);
+}
+
+# bubble_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn bubble_new_a(al, bubble_type, sample_rate) {
     if (garjan_enum_invalid(bubble_type, BUBBLE_POURING) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
-    var cfg = creature_bubble_config(bubble_type);
+    var cfg = creature_bubble_config_a(al, bubble_type);
     if (garjan_is_err(cfg) == 1) { return cfg; }
 
-    var self = garjan_alloc(sizeof(Bubble));
+    var self = garjan_alloc_a(al, sizeof(Bubble));
     if (garjan_is_err(self) == 1) { return self; }
+    Bubble_set_al(self, al);
     Bubble_set_bubble_type(self, bubble_type);
     Bubble_set_sample_rate(self, sample_rate);
     Bubble_set_sample_position(self, 0);
@@ -80,10 +90,10 @@ fn bubble_new(bubble_type, sample_rate) {
     Bubble_set_freq_spread(self, BubbleConfig_freq_spread(cfg));
     Bubble_set_decay_time(self, BubbleConfig_decay(cfg));
     Bubble_set_intensity(self, F64_ONE);
-    var ga_rng1 = rng_new(4040);
+    var ga_rng1 = rng_new_a(al, 4040);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Bubble_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Bubble_set_dc_blocker(self, ga_dcb2);
     var b = bubble_build_naad(self);
@@ -202,7 +212,7 @@ fn bubble_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn bubble_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Bubble_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Bubble_al(self), Bubble_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     bubble_process_block(self, output);
     return output;
@@ -259,6 +269,7 @@ fn bubble_from_json_str(json) {
     if (garjan_enum_invalid(BubbleParams_bubble_type(p), BUBBLE_POURING) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Bubble));
     if (garjan_is_err(self) == 1) { return self; }
+    Bubble_set_al(self, default_alloc());
     Bubble_set_bubble_type(self, BubbleParams_bubble_type(p));
     Bubble_set_sample_rate(self, BubbleParams_sample_rate(p));
     Bubble_set_sample_position(self, BubbleParams_sample_position(p));

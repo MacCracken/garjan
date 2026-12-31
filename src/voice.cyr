@@ -28,7 +28,13 @@ struct VoiceSlot {
 # Builds an inactive VoiceSlot with zero priority, age and tag. Returns it, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn voice_slot_new() {
-    var s = garjan_alloc(sizeof(VoiceSlot));
+    return voice_slot_new_a(default_alloc());
+}
+
+# voice_slot_new_a -- the same slot, out of the Allocator `al`.
+#must_use
+fn voice_slot_new_a(al) {
+    var s = garjan_alloc_a(al, sizeof(VoiceSlot));
     if (garjan_is_err(s) == 1) { return s; }
     VoiceSlot_set_active(s, 0);
     VoiceSlot_set_priority(s, 0);
@@ -94,19 +100,25 @@ struct VoicePool { slots; steal_policy; max_voices; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range policy, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn voice_pool_new(max_voices_arg, steal_policy) {
+    return voice_pool_new_a(default_alloc(), max_voices_arg, steal_policy);
+}
+
+# voice_pool_new_a -- the same pool, out of the Allocator `al`.
+#must_use
+fn voice_pool_new_a(al, max_voices_arg, steal_policy) {
     if (garjan_enum_invalid(steal_policy, STEAL_NONE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var max_voices = max_voices_arg;
     if (max_voices < 1) { max_voices = 1; }
-    var slots = vec_with_capacity(max_voices);    # room for all: no push below grows it
+    var slots = vec_with_capacity_a(al, max_voices);    # room for all: no push below grows it
     if (slots == 0) { return GARJAN_ERR_ALLOCATION; }
     var i = 0;
     while (i < max_voices) {
-        var ga_slot1 = voice_slot_new();
+        var ga_slot1 = voice_slot_new_a(al);
         if (garjan_is_err(ga_slot1) == 1) { return ga_slot1; }
         vec_push(slots, ga_slot1);
         i = i + 1;
     }
-    var p = garjan_alloc(sizeof(VoicePool));
+    var p = garjan_alloc_a(al, sizeof(VoicePool));
     if (garjan_is_err(p) == 1) { return p; }
     VoicePool_set_slots(p, slots);
     VoicePool_set_steal_policy(p, steal_policy);

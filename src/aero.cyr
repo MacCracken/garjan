@@ -19,8 +19,14 @@ struct WhooshConfig { duration; brightness; low_freq; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn aero_whoosh_config(ty) {
+    return aero_whoosh_config_a(default_alloc(), ty);
+}
+
+# aero_whoosh_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn aero_whoosh_config_a(al, ty) {
     if (garjan_enum_invalid(ty, WHOOSH_THROW) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(WhooshConfig));
+    var c = garjan_alloc_a(al, sizeof(WhooshConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (ty == WHOOSH_SWING) {
         WhooshConfig_set_duration(c, f64_div(f64_from(3), f64_from(10)));       # 0.3
@@ -57,8 +63,14 @@ struct WhistleConfig { base_freq; bandwidth; noise_mix; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn aero_whistle_config(ty) {
+    return aero_whistle_config_a(default_alloc(), ty);
+}
+
+# aero_whistle_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn aero_whistle_config_a(al, ty) {
     if (garjan_enum_invalid(ty, WHISTLE_WIRE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(WhistleConfig));
+    var c = garjan_alloc_a(al, sizeof(WhistleConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (ty == WHISTLE_GAP) {
         WhistleConfig_set_base_freq(c, f64_from(2000));
@@ -95,8 +107,14 @@ struct ClothConfig { flap_rate; amplitude; filter_freq; use_modal; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn aero_cloth_config(ty) {
+    return aero_cloth_config_a(default_alloc(), ty);
+}
+
+# aero_cloth_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn aero_cloth_config_a(al, ty) {
     if (garjan_enum_invalid(ty, CLOTH_TARP) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(ClothConfig));
+    var c = garjan_alloc_a(al, sizeof(ClothConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (ty == CLOTH_FLAG) {
         ClothConfig_set_flap_rate(c, f64_from(8));

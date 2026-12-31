@@ -59,12 +59,24 @@ allocation on the audio thread accumulates for the life of the process.
 ## Building and dropping synths
 
 Nothing garjan allocates is freed on its own. A program that builds synths in a loop
-gives them an arena, and resets the arena when it is done with them (cyrius 6.7.19 or
-later):
+gives them an arena, and resets the arena when it is done with them. Every constructor has a
+form that takes the Allocator first, `..._a(al, ...)`:
 
 ```cyrius
 var scene = arena_allocator_growable(1 << 20);   # once
 
+var rain = rain_new_a(scene, RAIN_INTENSITY_HEAVY, f64_from(44100));
+if (garjan_is_err(rain) == 1) { return rain; }   # also when the arena has nothing left
+# ... render it: rain_synthesize takes its buffer from `scene` as well ...
+reset_via(scene);                                # rain and its buffers are gone
+```
+
+This works beside running threads, each with an arena of its own
+([ADR-0018](../adr/0018-constructors-take-an-allocator.md)). `*_to_json`,
+`*_from_json_str` and soorat's fields have no such form. For them, and in a program without
+threads, `alloc_push` leads everything into an arena (cyrius 6.7.19 or later):
+
+```cyrius
 if (alloc_push(scene) == 0) {             # from here every allocation is the arena's
     var rain = rain_new(RAIN_INTENSITY_HEAVY, f64_from(44100));
     # ... render it, save it ...
@@ -80,7 +92,7 @@ outside the scope can be played inside it, since playing it allocates nothing. (
 2.8.0 an impact given a block longer than its own sound did.)
 
 The scope belongs to the whole process, and once a thread has been started `alloc_push`
-refuses and nothing routes. Such a program builds its synths once, or before the threads.
+refuses and nothing routes. Such a program uses the forms with `_a`.
 
 ## Error handling
 

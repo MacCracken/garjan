@@ -59,6 +59,7 @@ struct WingFlap {
     dc_blocker;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Returns the flap_rate_hz for a bird size (BirdSize::config field 0).
@@ -97,12 +98,13 @@ fn wingflap_config_amplitude(bird_size) {
 # wingflap_new and wingflap_from_json_str. Returns GARJAN_OK, or a negative
 # code if a naad constructor rejects its params.
 fn wingflap_build_naad(self) {
+    var al = WingFlap_al(self);
     var sr = WingFlap_sample_rate(self);
     # naad: pink noise generator + bandpass shape filter (Q = 1.0).
-    var ga_ng1 = garjan_noise_new(NOISE_PINK, 7070);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_PINK, 7070);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     WingFlap_set_noise_gen(self, ga_ng1);
-    var sf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, WingFlap_filter_freq(self), F64_ONE);
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, WingFlap_filter_freq(self), F64_ONE);
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     WingFlap_set_shape_filter(self, sf);
     return GARJAN_OK;
@@ -111,6 +113,13 @@ fn wingflap_build_naad(self) {
 # Creates a new wing flap synthesizer. Returns a pointer or a negative code.
 #must_use
 fn wingflap_new(bird_size, sample_rate) {
+    return wingflap_new_a(default_alloc(), bird_size, sample_rate);
+}
+
+# wingflap_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn wingflap_new_a(al, bird_size, sample_rate) {
     if (garjan_enum_invalid(bird_size, BIRD_SIZE_LARGE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
@@ -121,8 +130,9 @@ fn wingflap_new(bird_size, sample_rate) {
     var filter_freq = wingflap_config_filter_freq(bird_size);
     var amplitude = wingflap_config_amplitude(bird_size);
 
-    var self = garjan_alloc(sizeof(WingFlap));
+    var self = garjan_alloc_a(al, sizeof(WingFlap));
     if (garjan_is_err(self) == 1) { return self; }
+    WingFlap_set_al(self, al);
     WingFlap_set_bird_size(self, bird_size);
     WingFlap_set_sample_rate(self, sample_rate);
     WingFlap_set_sample_position(self, 0);
@@ -132,10 +142,10 @@ fn wingflap_new(bird_size, sample_rate) {
     WingFlap_set_flap_phase(self, 0);
     WingFlap_set_intensity(self, F64_ONE);
     WingFlap_set_filter_freq(self, filter_freq);
-    var ga_rng1 = rng_new(7070);
+    var ga_rng1 = rng_new_a(al, 7070);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     WingFlap_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     WingFlap_set_dc_blocker(self, ga_dcb2);
     var b = wingflap_build_naad(self);
@@ -220,7 +230,7 @@ fn wingflap_process_block(self, output) {
 # the vec pointer, or a negative code on invalid duration.
 #must_use
 fn wingflap_synthesize(self, duration) {
-    var output = garjan_synth_buffer(WingFlap_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(WingFlap_al(self), WingFlap_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     wingflap_process_block(self, output);
     return output;
@@ -279,6 +289,7 @@ fn wingflap_from_json_str(json) {
     if (garjan_enum_invalid(WingFlapParams_bird_size(p), BIRD_SIZE_LARGE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(WingFlap));
     if (garjan_is_err(self) == 1) { return self; }
+    WingFlap_set_al(self, default_alloc());
     WingFlap_set_bird_size(self, WingFlapParams_bird_size(p));
     WingFlap_set_sample_rate(self, WingFlapParams_sample_rate(p));
     WingFlap_set_sample_position(self, WingFlapParams_sample_position(p));

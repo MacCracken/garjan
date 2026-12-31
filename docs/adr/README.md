@@ -36,6 +36,7 @@ Decisions about garjan — what we chose, the context, and the consequences we a
 - [0015 — A NaN rain rate means no rain](0015-a-nan-rain-rate-means-no-rain.md) — Accepted, 2026-12-24. A deliberate divergence: `rust-old` answers a NaN with its heaviest rain.
 - [0016 — Thunder carries its speed of sound](0016-thunder-carries-its-speed-of-sound.md) — Accepted, 2026-12-24. 343 m/s, Rust's constant, unless `thunder_set_speed_of_sound` changes it, so a flash and its thunder keep their time at any temperature.
 - [0017 — The same bits on every target](0017-the-same-bits-on-every-target.md) — Accepted, 2026-12-31. An envelope's exp is software on x86_64 too, and what is worked out once is correctly rounded. Moves last digits on x86_64.
+- [0018 — Constructors take an Allocator](0018-constructors-take-an-allocator.md) — Accepted, 2026-12-31. `..._a(al, ...)` beside every constructor, what a synth asks for later included, and a copy of four naad constructors until the pin moves.
 
 > **Format note.** 0001-0004 were written before these conventions and before
 > the port; they use `## Status` / `Accepted (vN)` headings rather than the

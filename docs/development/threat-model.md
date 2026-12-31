@@ -128,7 +128,9 @@ The derived ones stay, because removing them would break a caller that has them.
 - **The global heap never frees.** Nothing is reclaimed until `alloc_reset()`, which
   invalidates every outstanding pointer. A long-running consumer builds the synths of one
   epoch in an arena of its own and resets that
-  ([integration guide](integration-guide.md)). `tests/allocation.tcyr` builds, renders,
+  ([integration guide](integration-guide.md)). Each constructor takes the arena as an argument
+  since 2.9.2, so this works beside running threads, which `alloc_push` does not
+  ([ADR-0018](../adr/0018-constructors-take-an-allocator.md)). `tests/allocation.tcyr` builds, renders,
   saves and loads each kind of object 20 times that way and finds the global heap where
   it was.
 - `process_block` allocates nothing, however long the block. `tests/allocation.tcyr` plays
@@ -146,7 +148,8 @@ The derived ones stay, because removing them would break a caller that has them.
   be written through as a null pointer. All allocation goes through
   `garjan_alloc`, which maps it to `GARJAN_ERR_ALLOCATION`
   ([ADR-0005](../adr/0005-allocation-failure-is-an-error-code-not-an-abort.md)).
-  **Invariant: `src/*.cyr` contains no raw `alloc(` outside `garjan_alloc`.**
+  **Invariant: `src/*.cyr` contains no raw `alloc(`, and no `alloc_via(` outside
+  `garjan_alloc_a` and the four naad parts in `src/dsp.cyr`, which check it themselves.**
 - **garjan's own code neither panics nor aborts.** Failures are returned as codes.
   Rust's allocator aborted on OOM, and the port deliberately does not.
 - **Running out of memory is a code since 2.9.0.** The 2.6.3 fault sweep

@@ -6,7 +6,7 @@ garjan is a Cyrius project. There is no cargo — `cyrius test` auto-discovers
 ## Running Tests
 
 ```sh
-cyrius test                      # all 38 suites
+cyrius test                      # all 39 suites
 cyrius test tests/fire.tcyr      # one suite
 cyrius fuzz                      # tests/garjan.fcyr, under a minute
 cyrius bench tests/garjan.bcyr   # 26 benchmarks
@@ -22,8 +22,8 @@ cyrius audit                     # fmt / lint / docs / tests / bench
 - **33 per-module suites** (`tests/<module>.tcyr`) — each includes the `src/`
   modules it needs and tests one module against itself: construction,
   validation, per-variant behaviour, serde round-trips.
-- **`tests/naad_failure.tcyr`** replaces naad's `noise_new` with one that fails, for its
-  whole binary, and checks that every constructor reports the failure. It is a suite of
+- **`tests/naad_failure.tcyr`** replaces what builds a noise generator with one that fails, for
+  its whole binary, and checks that every constructor reports the failure. It is a suite of
   its own because no synth can build there.
 - **Two suites hold every kind of object to one rule**, over the makers in
   `tests/kinds.cyr`. `tests/allocation.tcyr` refuses each allocation in turn, while an
@@ -37,6 +37,12 @@ cyrius audit                     # fmt / lint / docs / tests / bench
   none. It also takes each member of the ten small types' documents away, or puts `null`, a
   string or `1e999` in its place. A new synth goes into `each_kind` and `each_player`, and
   both suites cover it.
+- **`tests/allocator.tcyr`** holds every form that takes an Allocator, `..._a(al, ...)`, to the one
+  without `_a` (ADR-0018): each type of each synth is built, played and rendered out of an
+  Allocator whose bytes arrive full of 0x41, with the same bits, nothing taken from `alloc()`,
+  and `GARJAN_ERR_ALLOCATION` for each request refused in turn. It does it once more after a
+  thread has started. Its first group holds garjan's copies of four naad constructors to
+  naad's own, word for word. A new constructor goes in there.
 - **`tests/garjan.tcyr` — the cross-module integration suite**, ported from
   `rust-old/tests/integration.rs`. It owns what no per-module suite *can*
   assert: the uniform validation contract across all 21 constructors,
@@ -53,7 +59,7 @@ cyrius audit                     # fmt / lint / docs / tests / bench
   with `cyrius test --aarch64` too, which needs qemu. When a sound is meant to change, its
   number changes: take the new one from the failure and check that the targets agree.
 
-Total: **2,553 assertions** in 38 suites.
+Total: **4,244 assertions** in 39 suites.
 
 ## The fuzz harness
 

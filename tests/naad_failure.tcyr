@@ -6,8 +6,12 @@
 # component pointer, which is what all 28 call sites did before 2.6.3. ADR-0005 promises
 # an error code instead.
 #
-# This suite replaces noise_new for the whole binary, so no synth can build here. It is
-# a suite of its own for that reason: the other suites need the real generator.
+# Since 2.9.2 garjan builds the generator itself, in _garjan_noise_new_a, because naad's
+# constructor knows no Allocator (ADR-0018). It fails with the same codes, and
+# garjan_noise_new_a stands between it and every synth.
+#
+# This suite replaces _garjan_noise_new_a for the whole binary, so no synth can build here.
+# It is a suite of its own for that reason: the other suites need the real generator.
 
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -39,11 +43,11 @@ include "src/underwater.cyr"
 include "src/surf.cyr"
 include "src/texture.cyr"
 
-# What the stand-in noise_new returns: 0 for a null pointer, otherwise a naad error code.
+# What the stand-in returns: 0 for a null pointer, otherwise a naad error code.
 var NF_RESULT = 0;
 
-# Replaces naad's noise_new for this binary: every call fails with NF_RESULT.
-fn noise_new(noise_type, seed) {
+# Replaces what builds a naad noise generator, for this binary: every call fails with NF_RESULT.
+fn _garjan_noise_new_a(al, noise_type, seed) {
     return NF_RESULT;
 }
 
@@ -87,7 +91,7 @@ fn main() {
     check_all("all 21 constructors refuse a null generator");
     assert_eq(garjan_noise_new(NOISE_WHITE, 1), GARJAN_ERR_ALLOCATION, "a null is a refused allocation");
 
-    test_group("a naad error from noise_new is an error, not a pointer");
+    test_group("a naad error for a generator is an error, not a pointer");
     NF_RESULT = NAAD_ERR_INVALID_PARAMETER;
     check_all("all 21 constructors refuse a naad error");
     assert_eq(garjan_noise_new(NOISE_WHITE, 1), GARJAN_ERR_ALLOCATION, "a naad error is reported the same way");

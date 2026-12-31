@@ -51,6 +51,7 @@ struct Water {
     shape_filter;
     mod_lfo;
     lfo_rate;
+    al;    # the Allocator all of it comes from
 }
 
 # Returns the modulation LFO rate in Hz for a WATER_* id. Stream takes 0.5 + 2 x intensity
@@ -68,6 +69,7 @@ fn water_lfo_rate(water_type, intensity) {
 # constructor rejects its params. Mirrors the Rust `match water_type` that
 # picks (noise_type, filter_type, filter_freq, filter_q, lfo_rate).
 fn water_build_naad(self) {
+    var al = Water_al(self);
     var wt = Water_water_type(self);
     var sr = Water_sample_rate(self);
     var inten = Water_intensity(self);
@@ -104,14 +106,14 @@ fn water_build_naad(self) {
         lfo_rate = f64_div(f64_from(1), f64_from(10));
     }
 
-    var sf = filter_biquad_new(filter_type, sr, filter_freq, filter_q);
+    var sf = _garjan_biquad_new_a(al, filter_type, sr, filter_freq, filter_q);
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
-    var lfo = modulation_lfo_new(MODULATION_LFO_SINE, lfo_rate, sr);
+    var lfo = _garjan_lfo_new_a(al, MODULATION_LFO_SINE, lfo_rate, sr);
     if (garjan_is_err(lfo) == 1) { return garjan_map_naad_error(lfo); }
 
     Water_set_shape_filter(self, sf);
     Water_set_mod_lfo(self, lfo);
-    var ga_ng1 = garjan_noise_new(noise_type, 2749);
+    var ga_ng1 = garjan_noise_new_a(al, noise_type, 2749);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Water_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -120,6 +122,13 @@ fn water_build_naad(self) {
 # Creates a new water synthesizer. Returns a pointer or a negative code.
 #must_use
 fn water_new(water_type, intensity, sample_rate) {
+    return water_new_a(default_alloc(), water_type, intensity, sample_rate);
+}
+
+# water_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn water_new_a(al, water_type, intensity, sample_rate) {
     if (garjan_enum_invalid(water_type, WATER_WAVES) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
@@ -127,22 +136,23 @@ fn water_new(water_type, intensity, sample_rate) {
 
     # drip_freq = 1200.0 + Rng::new(2749).next_f32_range(-200.0, 200.0)
     # (a THROWAWAY rng seeded 2749; the live rng is a fresh Rng::new(2749)).
-    var tmp_rng = rng_new(2749);
+    var tmp_rng = rng_new_a(al, 2749);
     if (garjan_is_err(tmp_rng) == 1) { return tmp_rng; }
     var drip_freq = f64_add(f64_from(1200), rng_next_f32_range(tmp_rng, f64_neg(f64_from(200)), f64_from(200)));
 
-    var self = garjan_alloc(sizeof(Water));
+    var self = garjan_alloc_a(al, sizeof(Water));
     if (garjan_is_err(self) == 1) { return self; }
+    Water_set_al(self, al);
     Water_set_water_type(self, water_type);
     Water_set_intensity(self, inten);
     Water_set_sample_rate(self, sample_rate);
     Water_set_sample_position(self, 0);
     Water_set_drip_freq(self, drip_freq);
     Water_set_lfo_rate(self, water_lfo_rate(water_type, intensity));
-    var ga_rng1 = rng_new(2749);
+    var ga_rng1 = rng_new_a(al, 2749);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Water_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Water_set_dc_blocker(self, ga_dcb2);
     var b = water_build_naad(self);
@@ -266,7 +276,7 @@ fn water_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn water_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Water_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Water_al(self), Water_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     water_process_block(self, output);
     return output;
@@ -323,6 +333,7 @@ fn water_from_json_str(json) {
     if (garjan_enum_invalid(WaterParams_water_type(p), WATER_WAVES) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Water));
     if (garjan_is_err(self) == 1) { return self; }
+    Water_set_al(self, default_alloc());
     Water_set_water_type(self, WaterParams_water_type(p));
     Water_set_intensity(self, f64_clamp(WaterParams_intensity(p), 0, F64_ONE));
     Water_set_sample_rate(self, WaterParams_sample_rate(p));

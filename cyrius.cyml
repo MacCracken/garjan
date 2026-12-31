@@ -87,6 +87,11 @@ stdlib = [
     "sakshi",
 ]
 
+# Test builds only: tests/allocator.tcyr starts a thread, because alloc_push refuses from the
+# first one on. Neither the library nor its bundle takes it.
+[test]
+stdlib = ["thread"]
+
 # naad — audio synthesis primitives. garjan consumes the noise/filter/
 # modulation surface (NoiseGenerator, BiquadFilter, StateVariableFilter,
 # Lfo) from the single monolithic dist bundle. The bundle references

@@ -55,6 +55,7 @@ struct Creak {
     modal_bank;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Lowpass shape-filter cutoff for a creak source (Rust filter_freq match).
@@ -71,6 +72,7 @@ fn creak_shape_filter_freq(source) {
 # Shared by creak_new and creak_from_json_str. Returns GARJAN_OK or a negative
 # code if a component constructor rejects its params.
 fn creak_build_naad(self) {
+    var al = Creak_al(self);
     var source = Creak_source(self);
     var sr = Creak_sample_rate(self);
 
@@ -97,22 +99,22 @@ fn creak_build_naad(self) {
         mode_count = 4;
     }
 
-    var props = material_properties(mat);
+    var props = material_properties_a(al, mat);
     if (garjan_is_err(props) == 1) { return props; }
-    var mode_cfg = material_mode_config(mat);
+    var mode_cfg = material_mode_config_a(al, mat);
     if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
-    var specs = generate_modes(props, pattern, mode_count, MaterialModeConfig_damping_factor(mode_cfg));
+    var specs = generate_modes_a(al, props, pattern, mode_count, MaterialModeConfig_damping_factor(mode_cfg));
     if (garjan_is_err(specs) == 1) { return specs; }
-    var bank = modal_bank_new(specs, sr);
+    var bank = modal_bank_new_a(al, specs, sr);
     if (garjan_is_err(bank) == 1) { return bank; }
     Creak_set_modal_bank(self, bank);
 
     # ---- naad noise_gen (pink, seed 5555) + lowpass shape filter (Q 0.7) ----
-    var ng = garjan_noise_new(NOISE_PINK, 5555);
+    var ng = garjan_noise_new_a(al, NOISE_PINK, 5555);
     if (garjan_is_err(ng) == 1) { return ng; }
     Creak_set_noise_gen(self, ng);
     var ffreq = creak_shape_filter_freq(source);
-    var sf = filter_biquad_new(NAAD_FILTER_LOWPASS, sr, ffreq, f64_div(f64_from(7), f64_from(10)));
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_LOWPASS, sr, ffreq, f64_div(f64_from(7), f64_from(10)));
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Creak_set_shape_filter(self, sf);
     return GARJAN_OK;
@@ -121,6 +123,13 @@ fn creak_build_naad(self) {
 # Creates a new creak synthesizer. Returns a pointer or a negative code.
 #must_use
 fn creak_new(source, sample_rate) {
+    return creak_new_a(default_alloc(), source, sample_rate);
+}
+
+# creak_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn creak_new_a(al, source, sample_rate) {
     if (garjan_enum_invalid(source, CREAK_WOOD_STRESS) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
@@ -148,8 +157,9 @@ fn creak_new(source, sample_rate) {
         noise_mix = f64_div(f64_from(15), f64_from(100));
     }
 
-    var self = garjan_alloc(sizeof(Creak));
+    var self = garjan_alloc_a(al, sizeof(Creak));
     if (garjan_is_err(self) == 1) { return self; }
+    Creak_set_al(self, al);
     Creak_set_source(self, source);
     Creak_set_sample_rate(self, sample_rate);
     Creak_set_sample_position(self, 0);
@@ -159,10 +169,10 @@ fn creak_new(source, sample_rate) {
     Creak_set_noise_mix(self, noise_mix);
     Creak_set_tension(self, F64_HALF);
     Creak_set_speed(self, 0);
-    var ga_rng1 = rng_new(5555);
+    var ga_rng1 = rng_new_a(al, 5555);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Creak_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Creak_set_dc_blocker(self, ga_dcb2);
     var b = creak_build_naad(self);
@@ -247,7 +257,7 @@ fn creak_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn creak_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Creak_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Creak_al(self), Creak_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     creak_process_block(self, output);
     return output;
@@ -308,6 +318,7 @@ fn creak_from_json_str(json) {
     if (garjan_enum_invalid(CreakParams_source(p), CREAK_WOOD_STRESS) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Creak));
     if (garjan_is_err(self) == 1) { return self; }
+    Creak_set_al(self, default_alloc());
     Creak_set_source(self, CreakParams_source(p));
     Creak_set_sample_rate(self, CreakParams_sample_rate(p));
     Creak_set_sample_position(self, CreakParams_sample_position(p));

@@ -67,6 +67,7 @@ struct Footstep {
     noise_highpass;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components (noise_gen + shape_filter) plus the
@@ -74,19 +75,20 @@ struct Footstep {
 # footstep_new and footstep_from_json_str. Returns GARJAN_OK or a negative
 # code if a naad constructor rejects its params.
 fn footstep_build_naad(self) {
+    var al = Footstep_al(self);
     var sr = Footstep_sample_rate(self);
     var terrain = Footstep_terrain(self);
     var movement = Footstep_movement(self);
 
     # Exciter: HalfSine for Sneak, NoiseBurst otherwise. duration = exc_dur*sr.
-    var mc = movement_config(movement);
+    var mc = movement_config_a(al, movement);
     if (garjan_is_err(mc) == 1) { return mc; }
     var exc_dur = MovementConfig_excitation_duration(mc);
     var exc_samples = f64_to(f64_mul(exc_dur, sr));
     var force = MovementConfig_force(mc);
     var exc_type = EXCITATION_NOISE_BURST;
     if (movement == MOVEMENT_SNEAK) { exc_type = EXCITATION_HALF_SINE; }
-    var ga_exc1 = exciter_new(exc_type, exc_samples, force);
+    var ga_exc1 = exciter_new_a(al, exc_type, exc_samples, force);
     if (garjan_is_err(ga_exc1) == 1) { return ga_exc1; }
     Footstep_set_exciter(self, ga_exc1);
 
@@ -95,30 +97,30 @@ fn footstep_build_naad(self) {
     if (mat == CONTACT_NO_MATERIAL) {
         Footstep_set_modal_bank(self, 0);
     } else {
-        var props = material_properties(mat);
+        var props = material_properties_a(al, mat);
         if (garjan_is_err(props) == 1) { return props; }
-        var mode_cfg = material_mode_config(mat);
+        var mode_cfg = material_mode_config_a(al, mat);
         if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
-        var specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg),
+        var specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg),
           MaterialModeConfig_mode_count(mode_cfg),
           MaterialModeConfig_damping_factor(mode_cfg));
         if (garjan_is_err(specs) == 1) { return specs; }
-        var bank = modal_bank_new(specs, sr);
+        var bank = modal_bank_new_a(al, specs, sr);
         if (garjan_is_err(bank) == 1) { return bank; }
         Footstep_set_modal_bank(self, bank);
     }
 
     # Noise generator: white/pink/brown per terrain config (seed 8888).
-    var noise_cfg = terrain_noise_config(terrain);
+    var noise_cfg = terrain_noise_config_a(al, terrain);
     if (garjan_is_err(noise_cfg) == 1) { return noise_cfg; }
-    var ga_ng1 = garjan_noise_new(TerrainNoiseConfig_noise_type(noise_cfg), 8888);
+    var ga_ng1 = garjan_noise_new_a(al, TerrainNoiseConfig_noise_type(noise_cfg), 8888);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Footstep_set_noise_gen(self, ga_ng1);
 
     # Shape filter: highpass or lowpass per config.
     var ft = NAAD_FILTER_LOWPASS;
     if (TerrainNoiseConfig_highpass(noise_cfg) == 1) { ft = NAAD_FILTER_HIGHPASS; }
-    var sf = filter_biquad_new(ft, sr, TerrainNoiseConfig_filter_freq(noise_cfg),
+    var sf = _garjan_biquad_new_a(al, ft, sr, TerrainNoiseConfig_filter_freq(noise_cfg),
       TerrainNoiseConfig_filter_q(noise_cfg));
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Footstep_set_shape_filter(self, sf);
@@ -128,12 +130,19 @@ fn footstep_build_naad(self) {
 # Creates a new footstep synthesizer. Returns a pointer or a negative code.
 #must_use
 fn footstep_new(terrain, movement, sample_rate) {
+    return footstep_new_a(default_alloc(), terrain, movement, sample_rate);
+}
+
+# footstep_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn footstep_new_a(al, terrain, movement, sample_rate) {
     if (garjan_enum_invalid(terrain, TERRAIN_WET) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(movement, MOVEMENT_JUMP_LAND) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var mc = movement_config(movement);
+    var mc = movement_config_a(al, movement);
     if (garjan_is_err(mc) == 1) { return mc; }
     var interval = MovementConfig_step_interval(mc);
     var force = MovementConfig_force(mc);
@@ -142,18 +151,19 @@ fn footstep_new(terrain, movement, sample_rate) {
         step_interval_samples = f64_to(f64_mul(interval, sample_rate));
     }
 
-    var noise_cfg = terrain_noise_config(terrain);
+    var noise_cfg = terrain_noise_config_a(al, terrain);
     if (garjan_is_err(noise_cfg) == 1) { return noise_cfg; }
 
-    var self = garjan_alloc(sizeof(Footstep));
+    var self = garjan_alloc_a(al, sizeof(Footstep));
     if (garjan_is_err(self) == 1) { return self; }
+    Footstep_set_al(self, al);
     Footstep_set_terrain(self, terrain);
     Footstep_set_movement(self, movement);
     Footstep_set_sample_rate(self, sample_rate);
-    var ga_rng2 = rng_new(8888);
+    var ga_rng2 = rng_new_a(al, 8888);
     if (garjan_is_err(ga_rng2) == 1) { return ga_rng2; }
     Footstep_set_rng(self, ga_rng2);
-    var ga_dcb3 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb3 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb3) == 1) { return ga_dcb3; }
     Footstep_set_dc_blocker(self, ga_dcb3);
     Footstep_set_sample_position(self, 0);
@@ -273,7 +283,7 @@ fn footstep_process_block(self, output) {
 # the vec pointer, or a negative code on invalid duration.
 #must_use
 fn footstep_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Footstep_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Footstep_al(self), Footstep_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     footstep_process_block(self, output);
     return output;
@@ -340,6 +350,7 @@ fn footstep_from_json_str(json) {
     }
     var self = garjan_alloc(sizeof(Footstep));
     if (garjan_is_err(self) == 1) { return self; }
+    Footstep_set_al(self, default_alloc());
     Footstep_set_terrain(self, FootstepParams_terrain(p));
     Footstep_set_movement(self, FootstepParams_movement(p));
     Footstep_set_sample_rate(self, FootstepParams_sample_rate(p));

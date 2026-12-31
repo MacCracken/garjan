@@ -86,6 +86,7 @@ struct Impact {
     transient_noise;
     resonance_filter;
     exciter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the reconstructable components (modal bank, resonance filter,
@@ -93,18 +94,19 @@ struct Impact {
 # Shared by impact_new and impact_from_json_str. Returns GARJAN_OK or a
 # negative code if a naad constructor / modal bank rejects its params.
 fn impact_build_naad(self) {
+    var al = Impact_al(self);
     var sr = Impact_sample_rate(self);
     var material = Impact_material(self);
     var props = Impact_props(self);
 
     # Modal bank from the material's mode config + props.
-    var mode_cfg = material_mode_config(material);
+    var mode_cfg = material_mode_config_a(al, material);
     if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
-    var mode_specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg),
+    var mode_specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg),
       MaterialModeConfig_mode_count(mode_cfg),
       MaterialModeConfig_damping_factor(mode_cfg));
     if (garjan_is_err(mode_specs) == 1) { return mode_specs; }
-    var modal_bank = modal_bank_new(mode_specs, sr);
+    var modal_bank = modal_bank_new_a(al, mode_specs, sr);
     if (garjan_is_err(modal_bank) == 1) { return modal_bank; }
     Impact_set_modal_bank(self, modal_bank);
 
@@ -113,12 +115,12 @@ fn impact_build_naad(self) {
     var bandwidth = MaterialProperties_bandwidth(props);
     var q = f64_clamp(f64_div(resonance, f64_max(bandwidth, F64_ONE)),
       f64_div(f64_from(1), f64_from(10)), f64_from(20));
-    var rf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, resonance, q);
+    var rf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, resonance, q);
     if (garjan_is_err(rf) == 1) { return garjan_map_naad_error(rf); }
     Impact_set_resonance_filter(self, rf);
 
     # Transient noise: white, seed 5381 (matches Rust NoiseGenerator::new(White, 5381)).
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 5381);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 5381);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Impact_set_transient_noise(self, ga_ng1);
 
@@ -138,7 +140,7 @@ fn impact_build_naad(self) {
     # impact_generate. Rust built a fresh Exciter per call (rust-old/src/
     # impact.rs:194) and dropped it; the arena here never frees, so a per-call
     # build leaked an Exciter + an Rng on every process_block.
-    var exc = exciter_new(EXCITATION_IMPULSE, 0, 0);
+    var exc = exciter_new_a(al, EXCITATION_IMPULSE, 0, 0);
     if (garjan_is_err(exc) == 1) { return exc; }
     Impact_set_exciter(self, exc);
     return GARJAN_OK;
@@ -148,21 +150,29 @@ fn impact_build_naad(self) {
 # or a negative code.
 #must_use
 fn impact_new(material, sample_rate) {
+    return impact_new_a(default_alloc(), material, sample_rate);
+}
+
+# impact_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn impact_new_a(al, material, sample_rate) {
     if (garjan_enum_invalid(material, MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var self = garjan_alloc(sizeof(Impact));
+    var self = garjan_alloc_a(al, sizeof(Impact));
     if (garjan_is_err(self) == 1) { return self; }
+    Impact_set_al(self, al);
     Impact_set_material(self, material);
-    var ga_v1 = material_properties(material);
+    var ga_v1 = material_properties_a(al, material);
     if (garjan_is_err(ga_v1) == 1) { return ga_v1; }
     Impact_set_props(self, ga_v1);
     Impact_set_sample_rate(self, sample_rate);
-    var ga_rng2 = rng_new(5381);
+    var ga_rng2 = rng_new_a(al, 5381);
     if (garjan_is_err(ga_rng2) == 1) { return ga_rng2; }
     Impact_set_rng(self, ga_rng2);
-    var ga_dcb3 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb3 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb3) == 1) { return ga_dcb3; }
     Impact_set_dc_blocker(self, ga_dcb3);
     Impact_set_sample_position(self, 0);
@@ -176,9 +186,15 @@ fn impact_new(material, sample_rate) {
 # Currently equivalent to impact_new(surface, sample_rate).
 #must_use
 fn impact_new_interaction(striker, surface, sample_rate) {
+    return impact_new_interaction_a(default_alloc(), striker, surface, sample_rate);
+}
+
+# impact_new_interaction_a -- the same synth, out of the Allocator `al`.
+#must_use
+fn impact_new_interaction_a(al, striker, surface, sample_rate) {
     if (garjan_enum_invalid(striker, MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(surface, MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    return impact_new(surface, sample_rate);
+    return impact_new_a(al, surface, sample_rate);
 }
 
 # Returns the material.
@@ -289,7 +305,7 @@ fn impact_synthesize_velocity(self, impact_type, velocity) {
     var duration = f64_add(f64_mul(pdecay, F64_TWO), f64_div(f64_from(5), f64_from(100)));
     # The 2.4.0 rollout missed this guard here, because the operands were the other way
     # round. Every synthesize now goes through one helper.
-    var output = garjan_synth_buffer(Impact_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Impact_al(self), Impact_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     Impact_set_sample_position(self, 0);
     modal_bank_reset(Impact_modal_bank(self));
@@ -360,6 +376,7 @@ fn impact_from_json_str(json) {
     if (garjan_enum_invalid(ImpactParams_material(p), MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Impact));
     if (garjan_is_err(self) == 1) { return self; }
+    Impact_set_al(self, default_alloc());
     Impact_set_material(self, ImpactParams_material(p));
 
     var props = material_properties_new(ImpactParams_prop_resonance(p), ImpactParams_prop_bandwidth(p),

@@ -55,26 +55,28 @@ struct Rolling {
     modal_bank;
     noise_gen;
     surface_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components + modal bank from the stored scalars.
 # Shared by rolling_new and rolling_from_json_str. Returns GARJAN_OK or a
 # negative code if a naad constructor / modal bank rejects its params.
 fn rolling_build_naad(self) {
+    var al = Rolling_al(self);
     var sr = Rolling_sample_rate(self);
 
     # Modal bank for hollow bodies (barrels are wooden). Rebuilt, not serialized.
     if (f64_gt(Rolling_hollowness(self), 0) == 1) {
-        var props = material_properties(MATERIAL_WOOD);
+        var props = material_properties_a(al, MATERIAL_WOOD);
         if (garjan_is_err(props) == 1) { return props; }
-        var mode_cfg = material_mode_config(MATERIAL_WOOD);
+        var mode_cfg = material_mode_config_a(al, MATERIAL_WOOD);
         if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
         var count = MaterialModeConfig_mode_count(mode_cfg);
         if (count > 6) { count = 6; }
-        var specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg), count,
+        var specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg), count,
           MaterialModeConfig_damping_factor(mode_cfg));
         if (garjan_is_err(specs) == 1) { return specs; }
-        var bank = modal_bank_new(specs, sr);
+        var bank = modal_bank_new_a(al, specs, sr);
         if (garjan_is_err(bank) == 1) { return bank; }
         Rolling_set_modal_bank(self, bank);
     } else {
@@ -83,17 +85,17 @@ fn rolling_build_naad(self) {
 
     # Surface filter: bandpass at material resonance * (1 - 0.3*mass_factor),
     # clamped to [50, 8000] Hz, Q = 1.0.
-    var surf_props = material_properties(Rolling_surface(self));
+    var surf_props = material_properties_a(al, Rolling_surface(self));
     if (garjan_is_err(surf_props) == 1) { return surf_props; }
     var resonance = MaterialProperties_resonance(surf_props);
     var scale = f64_sub(F64_ONE, f64_mul(f64_div(f64_from(3), f64_from(10)), Rolling_mass_factor(self)));
     var base_cutoff = f64_mul(resonance, scale);
     var cutoff = f64_clamp(base_cutoff, f64_from(50), f64_from(8000));
-    var sf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, cutoff, F64_ONE);
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, cutoff, F64_ONE);
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Rolling_set_surface_filter(self, sf);
 
-    var ga_ng1 = garjan_noise_new(NOISE_PINK, 3333);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_PINK, 3333);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Rolling_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -102,6 +104,13 @@ fn rolling_build_naad(self) {
 # Creates a new rolling synthesizer. Returns a pointer or a negative code.
 #must_use
 fn rolling_new(body, surface, sample_rate) {
+    return rolling_new_a(default_alloc(), body, surface, sample_rate);
+}
+
+# rolling_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn rolling_new_a(al, body, surface, sample_rate) {
     if (garjan_enum_invalid(body, ROLLING_BARREL) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(surface, MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
@@ -130,8 +139,9 @@ fn rolling_new(body, surface, sample_rate) {
         hollowness = f64_div(f64_from(8), f64_from(10));    # 0.8
     }
 
-    var self = garjan_alloc(sizeof(Rolling));
+    var self = garjan_alloc_a(al, sizeof(Rolling));
     if (garjan_is_err(self) == 1) { return self; }
+    Rolling_set_al(self, al);
     Rolling_set_body(self, body);
     Rolling_set_surface(self, surface);
     Rolling_set_sample_rate(self, sample_rate);
@@ -141,10 +151,10 @@ fn rolling_new(body, surface, sample_rate) {
     Rolling_set_hollowness(self, hollowness);
     Rolling_set_rotation_phase(self, 0);
     Rolling_set_velocity(self, 0);
-    var ga_rng1 = rng_new(3333);
+    var ga_rng1 = rng_new_a(al, 3333);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Rolling_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Rolling_set_dc_blocker(self, ga_dcb2);
 
@@ -226,7 +236,7 @@ fn rolling_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn rolling_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Rolling_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Rolling_al(self), Rolling_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     rolling_process_block(self, output);
     return output;
@@ -288,6 +298,7 @@ fn rolling_from_json_str(json) {
     if (garjan_enum_invalid(RollingParams_surface(p), MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Rolling));
     if (garjan_is_err(self) == 1) { return self; }
+    Rolling_set_al(self, default_alloc());
     Rolling_set_body(self, RollingParams_body(p));
     Rolling_set_surface(self, RollingParams_surface(p));
     Rolling_set_sample_rate(self, RollingParams_sample_rate(p));

@@ -32,8 +32,14 @@ struct StoneConfig { rate; amplitude; decay_ms; }
 # GARJAN_ERR_INVALID_PARAMETER for an out-of-range id, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn stone_size_config(s) {
+    return stone_size_config_a(default_alloc(), s);
+}
+
+# stone_size_config_a -- the same preset, out of the Allocator `al`.
+#must_use
+fn stone_size_config_a(al, s) {
     if (garjan_enum_invalid(s, STONE_LARGE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var c = garjan_alloc(sizeof(StoneConfig));
+    var c = garjan_alloc_a(al, sizeof(StoneConfig));
     if (garjan_is_err(c) == 1) { return c; }
     if (s == STONE_SMALL) {
         StoneConfig_set_rate(c, f64_from(30));
@@ -91,12 +97,14 @@ struct Precipitation {
     modal_bank;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the modal_bank + naad components from precip_type/surface/
 # sample_rate. Shared by precipitation_new and precipitation_from_json_str.
 # Returns GARJAN_OK or a negative code if a naad constructor rejects params.
 fn precipitation_build_naad(self) {
+    var al = Precipitation_al(self);
     var sr = Precipitation_sample_rate(self);
     var precip_type = Precipitation_precip_type(self);
     var surface = Precipitation_surface(self);
@@ -106,16 +114,16 @@ fn precipitation_build_naad(self) {
     if (precip_type == PRECIP_HAIL) {
         var mat = terrain_resonant_material(surface);
         if (mat != CONTACT_NO_MATERIAL) {
-            var props = material_properties(mat);
+            var props = material_properties_a(al, mat);
             if (garjan_is_err(props) == 1) { return props; }
-            var mode_cfg = material_mode_config(mat);
+            var mode_cfg = material_mode_config_a(al, mat);
             if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
             var count = MaterialModeConfig_mode_count(mode_cfg);
             if (count > 4) { count = 4; }
-            var specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg), count,
+            var specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg), count,
               MaterialModeConfig_damping_factor(mode_cfg));
             if (garjan_is_err(specs) == 1) { return specs; }
-            var mb = modal_bank_new(specs, sr);
+            var mb = modal_bank_new_a(al, specs, sr);
             if (garjan_is_err(mb) == 1) { return mb; }
             bank = mb;
         }
@@ -132,7 +140,7 @@ fn precipitation_build_naad(self) {
         nt = NOISE_BROWN;
         filter_freq = f64_from(1500);
     } else {
-        var cfg = terrain_noise_config(surface);
+        var cfg = terrain_noise_config_a(al, surface);
         if (garjan_is_err(cfg) == 1) { return cfg; }
         var pref = TerrainNoiseConfig_noise_type(cfg);
         var mapped = NOISE_WHITE;
@@ -143,9 +151,9 @@ fn precipitation_build_naad(self) {
         filter_freq = TerrainNoiseConfig_filter_freq(cfg);
     }
 
-    var sf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, filter_freq, f64_div(f64_from(15), f64_from(10)));
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, filter_freq, f64_div(f64_from(15), f64_from(10)));
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
-    var ga_ng1 = garjan_noise_new(nt, 5050);
+    var ga_ng1 = garjan_noise_new_a(al, nt, 5050);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Precipitation_set_noise_gen(self, ga_ng1);
     Precipitation_set_shape_filter(self, sf);
@@ -156,13 +164,20 @@ fn precipitation_build_naad(self) {
 # negative code.
 #must_use
 fn precipitation_new(precip_type, stone_size, surface, sample_rate) {
+    return precipitation_new_a(default_alloc(), precip_type, stone_size, surface, sample_rate);
+}
+
+# precipitation_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn precipitation_new_a(al, precip_type, stone_size, surface, sample_rate) {
     if (garjan_enum_invalid(precip_type, PRECIP_SURFACE_RAIN) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(stone_size, STONE_LARGE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(surface, TERRAIN_WET) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var cfg = stone_size_config(stone_size);
+    var cfg = stone_size_config_a(al, stone_size);
     if (garjan_is_err(cfg) == 1) { return cfg; }
     var rate = StoneConfig_rate(cfg);
     var amplitude = StoneConfig_amplitude(cfg);
@@ -170,16 +185,17 @@ fn precipitation_new(precip_type, stone_size, surface, sample_rate) {
     # decay_samples = (decay_ms * sample_rate / 1000.0) as usize
     var decay_samples = f64_to(f64_div(f64_mul(decay_ms, sample_rate), f64_from(1000)));
 
-    var self = garjan_alloc(sizeof(Precipitation));
+    var self = garjan_alloc_a(al, sizeof(Precipitation));
     if (garjan_is_err(self) == 1) { return self; }
+    Precipitation_set_al(self, al);
     Precipitation_set_precip_type(self, precip_type);
     Precipitation_set_stone_size(self, stone_size);
     Precipitation_set_surface(self, surface);
     Precipitation_set_sample_rate(self, sample_rate);
-    var ga_rng1 = rng_new(5050);
+    var ga_rng1 = rng_new_a(al, 5050);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Precipitation_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Precipitation_set_dc_blocker(self, ga_dcb2);
     Precipitation_set_sample_position(self, 0);
@@ -299,7 +315,7 @@ fn precipitation_process_block(self, output) {
 # Returns the vec pointer, or a negative code on invalid duration.
 #must_use
 fn precipitation_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Precipitation_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Precipitation_al(self), Precipitation_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     precipitation_process_block(self, output);
     return output;
@@ -368,6 +384,7 @@ fn precipitation_from_json_str(json) {
     }
     var self = garjan_alloc(sizeof(Precipitation));
     if (garjan_is_err(self) == 1) { return self; }
+    Precipitation_set_al(self, default_alloc());
     Precipitation_set_precip_type(self, PrecipitationParams_precip_type(p));
     Precipitation_set_stone_size(self, PrecipitationParams_stone_size(p));
     Precipitation_set_surface(self, PrecipitationParams_surface(p));

@@ -54,8 +54,9 @@ to use in its place.
 - **The global heap never frees.** `alloc_reset()` invalidates *every* outstanding
   pointer, so it is only usable at a clean epoch boundary. A caller that constructs and
   discards synths in a loop grows memory unless it builds them in an arena of its own
-  and resets that ([integration guide](docs/development/integration-guide.md)). That
-  works until the process starts a thread.
+  and resets that ([integration guide](docs/development/integration-guide.md)). Since 2.9.2
+  every constructor has a form that takes the arena, `..._a(al, ...)`, which works beside
+  running threads as well. The JSON loaders and writers have none.
 
 ## Failure behaviour
 

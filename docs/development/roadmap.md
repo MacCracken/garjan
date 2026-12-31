@@ -68,14 +68,21 @@ buffer form saves is a few ns against 45 to 700 ns per sample.
 
 ---
 
+## Waiting for a consumer or a pin
+
+- **An Allocator for the loaders and soorat's fields.** Every constructor takes one since 2.9.2,
+  `..._a(al, ...)` ([ADR-0018](../adr/0018-constructors-take-an-allocator.md)). The 37
+  `*_from_json_str`, the writers and the fields still take `alloc()`. Waits for somebody who
+  loads synths beside running threads.
+- **naad's parts from naad.** `src/dsp.cyr` builds a noise generator, two filters and an LFO
+  itself, because naad 2.3.6 knows no Allocator. When the pin moves to 2.3.9 or later, call its
+  `noise_new_a`, `filter_biquad_new_a`, `filter_svf_new_a` and `modulation_lfo_new_a` instead,
+  and drop the first group of `tests/allocator.tcyr`.
+
+---
+
 ## 3.0.0 — breaking, if it happens
 
-- **Allocator ownership in the API.** A caller can own a synth's memory today, without a
-  change here: it builds the synth inside `alloc_push(its_arena)` and resets the arena
-  when it is done ([integration guide](integration-guide.md)). That scope covers the whole
-  process and stops working once a thread has started. A program that builds and drops
-  synths beside running threads needs an allocator argument on every constructor and
-  loader, and a lifetime rule for what they return. No consumer does that yet.
 - **The derived codecs under the structs' own names.** `Rng_to_json`, `Rng_from_json_str`
   and those of ten more structs end the process or answer 0 when memory runs out, and check
   no value. garjan's own codecs replace them since 2.9.0
@@ -86,7 +93,7 @@ buffer form saves is a few ns against 45 to 700 ns per sample.
 
 ## Shipped
 
-2.0.0 through 2.9.1: the port, three audits and their repairs, hot-path optimization,
+2.0.0 through 2.9.2: the port, three audits and their repairs, hot-path optimization,
 parity completion, boundary validation, serde live-state parity, the fuzz harness, the
 moves to cyrius 6.7.18, at 2.7.0 the last Rust module (soorat's visualization data,
 ungated), the items that waited on dhvani's pins, the newest naad, hisab and goonj, and the
@@ -97,6 +104,7 @@ a refused allocation as an error code from every function garjan writes, an impa
 allocates nothing while it plays, codecs of garjan's own for the ten small types that had
 only derived ones, `vec_with_capacity` in place of writing a vec's header, and the two
 issues badal's bridge study filed (a NaN rain rate, and a thunder that ignored the
-temperature its flash was measured at). 2.9.1 gave every target the same bits.
+temperature its flash was measured at). 2.9.1 gave every target the same bits, and
+2.9.2 every constructor a form that takes an Allocator.
 All 2.x maturity criteria are met, the last at 2.6.2, when dhvani's environment suite was
 run against the bundle. Per-release detail is in the [CHANGELOG](../../CHANGELOG.md).

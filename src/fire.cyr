@@ -39,23 +39,25 @@ struct Fire {
     roar_filter;
     crackle_noise;
     crackle_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components from sample_rate. Shared by fire_new and
 # fire_from_json_str (mirrors naad_binaural_rebuild). Returns GARJAN_OK or a
 # negative code if a naad constructor rejects its params.
 fn fire_build_naad(self) {
+    var al = Fire_al(self);
     var sr = Fire_sample_rate(self);
-    var rf = filter_biquad_new(NAAD_FILTER_LOWPASS, sr, f64_from(600), f64_div(f64_from(7), f64_from(10)));
+    var rf = _garjan_biquad_new_a(al, NAAD_FILTER_LOWPASS, sr, f64_from(600), f64_div(f64_from(7), f64_from(10)));
     if (garjan_is_err(rf) == 1) { return garjan_map_naad_error(rf); }
-    var cf = filter_biquad_new(NAAD_FILTER_HIGHPASS, sr, f64_from(2000), F64_ONE);
+    var cf = _garjan_biquad_new_a(al, NAAD_FILTER_HIGHPASS, sr, f64_from(2000), F64_ONE);
     if (garjan_is_err(cf) == 1) { return garjan_map_naad_error(cf); }
     Fire_set_roar_filter(self, rf);
     Fire_set_crackle_filter(self, cf);
-    var ga_ng1 = garjan_noise_new(NOISE_BROWN, 6661);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_BROWN, 6661);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Fire_set_roar_noise(self, ga_ng1);
-    var ga_ng2 = garjan_noise_new(NOISE_WHITE, 6662);
+    var ga_ng2 = garjan_noise_new_a(al, NOISE_WHITE, 6662);
     if (garjan_is_err(ga_ng2) == 1) { return ga_ng2; }
     Fire_set_crackle_noise(self, ga_ng2);
     return GARJAN_OK;
@@ -64,21 +66,29 @@ fn fire_build_naad(self) {
 # Creates a new fire synthesizer. Returns a pointer or a negative code.
 #must_use
 fn fire_new(intensity, sample_rate) {
+    return fire_new_a(default_alloc(), intensity, sample_rate);
+}
+
+# fire_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn fire_new_a(al, intensity, sample_rate) {
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
     var inten = f64_clamp(intensity, 0, F64_ONE);
 
-    var self = garjan_alloc(sizeof(Fire));
+    var self = garjan_alloc_a(al, sizeof(Fire));
     if (garjan_is_err(self) == 1) { return self; }
+    Fire_set_al(self, al);
     Fire_set_intensity(self, inten);
     # crackle_rate = 5.0 + intensity * 30.0
     Fire_set_crackle_rate(self, f64_add(f64_from(5), f64_mul(inten, f64_from(30))));
     Fire_set_sample_rate(self, sample_rate);
     Fire_set_sample_position(self, 0);
-    var ga_rng1 = rng_new(6661);
+    var ga_rng1 = rng_new_a(al, 6661);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Fire_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Fire_set_dc_blocker(self, ga_dcb2);
     var b = fire_build_naad(self);
@@ -163,7 +173,7 @@ fn fire_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn fire_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Fire_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Fire_al(self), Fire_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     fire_process_block(self, output);
     return output;
@@ -219,6 +229,7 @@ fn fire_from_json_str(json) {
     if (garjan_is_err(vsr) == 1) { return vsr; }
     var self = garjan_alloc(sizeof(Fire));
     if (garjan_is_err(self) == 1) { return self; }
+    Fire_set_al(self, default_alloc());
     Fire_set_intensity(self, f64_clamp(FireParams_intensity(p), 0, F64_ONE));
     Fire_set_crackle_rate(self, FireParams_crackle_rate(p));
     Fire_set_sample_rate(self, FireParams_sample_rate(p));

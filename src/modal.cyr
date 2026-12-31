@@ -31,7 +31,13 @@ struct ModeSpec {
 # stored as given. Returns it, or GARJAN_ERR_ALLOCATION.
 #must_use
 fn modal_modespec_new(frequency, amplitude, decay) {
-    var s = garjan_alloc(sizeof(ModeSpec));
+    return modal_modespec_new_a(default_alloc(), frequency, amplitude, decay);
+}
+
+# modal_modespec_new_a -- the same mode, out of the Allocator `al`.
+#must_use
+fn modal_modespec_new_a(al, frequency, amplitude, decay) {
+    var s = garjan_alloc_a(al, sizeof(ModeSpec));
     if (garjan_is_err(s) == 1) { return s; }
     ModeSpec_set_frequency(s, frequency);
     ModeSpec_set_amplitude(s, amplitude);
@@ -103,6 +109,12 @@ struct ModalBank { state_re; state_im; coeff_re; coeff_im; amplitude; sample_rat
 # or with decay <= 0. Returns a pointer, or a negative code on bad sample_rate.
 #must_use
 fn modal_bank_new(specs, sample_rate) {
+    return modal_bank_new_a(default_alloc(), specs, sample_rate);
+}
+
+# modal_bank_new_a -- the same bank, out of the Allocator `al`.
+#must_use
+fn modal_bank_new_a(al, specs, sample_rate) {
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
     var nyquist = f64_mul(sample_rate, F64_HALF);
@@ -112,13 +124,13 @@ fn modal_bank_new(specs, sample_rate) {
 
     # Each vec starts with room for every mode, so no push below grows one.
     var n = vec_len(specs);
-    var state_re = vec_with_capacity(n);
-    var state_im = vec_with_capacity(n);
-    var coeff_re = vec_with_capacity(n);
-    var coeff_im = vec_with_capacity(n);
-    var amplitude = vec_with_capacity(n);
-    var frequency = vec_with_capacity(n);
-    var decay = vec_with_capacity(n);
+    var state_re = vec_with_capacity_a(al, n);
+    var state_im = vec_with_capacity_a(al, n);
+    var coeff_re = vec_with_capacity_a(al, n);
+    var coeff_im = vec_with_capacity_a(al, n);
+    var amplitude = vec_with_capacity_a(al, n);
+    var frequency = vec_with_capacity_a(al, n);
+    var decay = vec_with_capacity_a(al, n);
     if (state_re == 0 || state_im == 0 || coeff_re == 0 || coeff_im == 0 || amplitude == 0) {
         return GARJAN_ERR_ALLOCATION;
     }
@@ -148,7 +160,7 @@ fn modal_bank_new(specs, sample_rate) {
         i = i + 1;
     }
 
-    var self = garjan_alloc(sizeof(ModalBank));
+    var self = garjan_alloc_a(al, sizeof(ModalBank));
     if (garjan_is_err(self) == 1) { return self; }
     ModalBank_set_state_re(self, state_re);
     ModalBank_set_state_im(self, state_im);
@@ -226,13 +238,19 @@ fn modal_bank_reset(self) {
 # Generates a vec of ModeSpec pointers for a material's properties + pattern.
 #must_use
 fn generate_modes(props, pattern, count, damping_factor) {
+    return generate_modes_a(default_alloc(), props, pattern, count, damping_factor);
+}
+
+# generate_modes_a -- the same modes, out of the Allocator `al`.
+#must_use
+fn generate_modes_a(al, props, pattern, count, damping_factor) {
     if (garjan_enum_invalid(pattern, MODE_PATTERN_DAMPED) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var f0 = MaterialProperties_resonance(props);
     var brightness = MaterialProperties_brightness(props);
     var pdecay = MaterialProperties_decay(props);
     # rolloff_exp = 2.0 - 1.5 * brightness
     var rolloff_exp = f64_sub(f64_from(2), f64_mul(f64_div(f64_from(15), f64_from(10)), brightness));
-    var rng = rng_new(garjan_f64_to_u64(f64_mul(f0, f64_from(1000))));
+    var rng = rng_new_a(al, garjan_f64_to_u64(f64_mul(f0, f64_from(1000))));
     if (garjan_is_err(rng) == 1) { return rng; }
 
     var half = F64_HALF;
@@ -243,7 +261,7 @@ fn generate_modes(props, pattern, count, damping_factor) {
     var decay_floor = stiff_b;                                 # 0.001
     var freq_cap = f64_from(20000);
 
-    var out = vec_new();
+    var out = vec_new_a(al);
     if (out == 0) { return GARJAN_ERR_ALLOCATION; }
     var k = 1;
     while (k <= count) {
@@ -278,9 +296,9 @@ fn generate_modes(props, pattern, count, damping_factor) {
         var fm1 = f64_sub(freq_ratio, F64_ONE);
         var decay = f64_div(pdecay, f64_add(F64_ONE, f64_mul(damping_factor, f64_mul(fm1, fm1))));
         decay = f64_max(decay, decay_floor);
-        var ga_spec1 = modal_modespec_new(freq, amplitude, decay);
+        var ga_spec1 = modal_modespec_new_a(al, freq, amplitude, decay);
         if (garjan_is_err(ga_spec1) == 1) { return ga_spec1; }
-        var pushed = garjan_vec_push(out, ga_spec1);
+        var pushed = garjan_vec_push_a(al, out, ga_spec1);
         if (garjan_is_err(pushed) == 1) { return pushed; }
         k = k + 1;
     }
@@ -305,16 +323,22 @@ struct Exciter { excitation_type; duration_samples; amplitude; position; active;
 # out-of-range type or a negative duration (a usize in Rust), or GARJAN_ERR_ALLOCATION.
 #must_use
 fn exciter_new(excitation_type, duration_samples, amplitude) {
+    return exciter_new_a(default_alloc(), excitation_type, duration_samples, amplitude);
+}
+
+# exciter_new_a -- the same exciter, out of the Allocator `al`.
+#must_use
+fn exciter_new_a(al, excitation_type, duration_samples, amplitude) {
     if (garjan_enum_invalid(excitation_type, EXCITATION_HALF_SINE) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (duration_samples < 0) { return GARJAN_ERR_INVALID_PARAMETER; }
-    var self = garjan_alloc(sizeof(Exciter));
+    var self = garjan_alloc_a(al, sizeof(Exciter));
     if (garjan_is_err(self) == 1) { return self; }
     Exciter_set_excitation_type(self, excitation_type);
     Exciter_set_duration_samples(self, duration_samples);
     Exciter_set_amplitude(self, amplitude);
     Exciter_set_position(self, 0);
     Exciter_set_active(self, 0);
-    var ga_rng2 = rng_new(EXCITER_RNG_SEED);
+    var ga_rng2 = rng_new_a(al, EXCITER_RNG_SEED);
     if (garjan_is_err(ga_rng2) == 1) { return ga_rng2; }
     Exciter_set_rng(self, ga_rng2);
     return self;

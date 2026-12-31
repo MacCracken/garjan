@@ -116,6 +116,9 @@ Rejected alternatives:
   `rng_from_json_str` for `Rng`, which holds to this decision and to
   [ADR-0010](0010-a-document-restores-only-states-the-api-can-produce.md). The derived ones
   stay until a major version, because removing them would break a caller.
+- **Since 2.9.2 `garjan_alloc` is `garjan_alloc_a(default_alloc(), size)`**, and constructors ask
+  the Allocator they were given ([ADR-0018](0018-constructors-take-an-allocator.md)). The rule is
+  the same for each.
 - **Arena lifetime is the caller's since cyrius 6.7.19.** `alloc_push` routes everything a
   synth allocates to an arena of the caller's, which that caller can reset. See the
   [integration guide](../development/integration-guide.md).

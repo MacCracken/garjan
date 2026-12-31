@@ -68,16 +68,18 @@ struct Rain {
     dc_blocker;
     drop_noise;
     rain_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components from sample_rate. Shared by rain_new and
 # rain_from_json_str. Returns GARJAN_OK or a negative code on naad failure.
 fn rain_build_naad(self) {
+    var al = Rain_al(self);
     var sr = Rain_sample_rate(self);
-    var rf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, f64_from(3000), F64_TWO);
+    var rf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, f64_from(3000), F64_TWO);
     if (garjan_is_err(rf) == 1) { return garjan_map_naad_error(rf); }
     Rain_set_rain_filter(self, rf);
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 7919);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 7919);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Rain_set_drop_noise(self, ga_ng1);
     return GARJAN_OK;
@@ -86,19 +88,27 @@ fn rain_build_naad(self) {
 # Creates a new rain synthesizer. Returns a pointer or a negative code.
 #must_use
 fn rain_new(intensity, sample_rate) {
+    return rain_new_a(default_alloc(), intensity, sample_rate);
+}
+
+# rain_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn rain_new_a(al, intensity, sample_rate) {
     if (garjan_enum_invalid(intensity, RAIN_INTENSITY_TORRENTIAL) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
 
-    var self = garjan_alloc(sizeof(Rain));
+    var self = garjan_alloc_a(al, sizeof(Rain));
     if (garjan_is_err(self) == 1) { return self; }
+    Rain_set_al(self, al);
     Rain_set_intensity(self, intensity);
     Rain_set_sample_rate(self, sample_rate);
     Rain_set_sample_position(self, 0);
-    var ga_rng1 = rng_new(7919);
+    var ga_rng1 = rng_new_a(al, 7919);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Rain_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Rain_set_dc_blocker(self, ga_dcb2);
     var b = rain_build_naad(self);
@@ -181,7 +191,7 @@ fn rain_process_block(self, output) {
 # vec pointer, or a negative code on invalid duration.
 #must_use
 fn rain_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Rain_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Rain_al(self), Rain_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     rain_process_block(self, output);
     return output;
@@ -239,6 +249,7 @@ fn rain_from_json_str(json) {
     if (garjan_is_err(ie) == 1) { return ie; }
     var self = garjan_alloc(sizeof(Rain));
     if (garjan_is_err(self) == 1) { return self; }
+    Rain_set_al(self, default_alloc());
     Rain_set_intensity(self, RainParams_intensity(p));
     Rain_set_sample_rate(self, RainParams_sample_rate(p));
     Rain_set_sample_position(self, RainParams_sample_position(p));
@@ -302,6 +313,7 @@ struct Thunder {
     rumble_noise;
     rumble_filter;
     speed_of_sound;
+    al;    # the Allocator all of it comes from
 }
 
 # The speed of sound a new Thunder starts with: 343.0 m/s, rust-old's constant, which is
@@ -311,18 +323,19 @@ var THUNDER_SPEED_OF_SOUND = 0x4075700000000000;
 # Build/refresh the naad components from sample_rate + distance_m. Shared by
 # thunder_new and thunder_from_json_str. Returns GARJAN_OK or a negative code.
 fn thunder_build_naad(self) {
+    var al = Thunder_al(self);
     var sr = Thunder_sample_rate(self);
     var distance_m = Thunder_distance_m(self);
     # cutoff = (5000 / (1 + distance_m*0.002)).clamp(60, 5000)
     var denom = f64_add(F64_ONE, f64_mul(distance_m, f64_div(f64_from(2), f64_from(1000))));
     var cutoff = f64_clamp(f64_div(f64_from(5000), denom), f64_from(60), f64_from(5000));
-    var rf = filter_biquad_new(NAAD_FILTER_LOWPASS, sr, cutoff, f64_div(f64_from(7), f64_from(10)));
+    var rf = _garjan_biquad_new_a(al, NAAD_FILTER_LOWPASS, sr, cutoff, f64_div(f64_from(7), f64_from(10)));
     if (garjan_is_err(rf) == 1) { return garjan_map_naad_error(rf); }
     Thunder_set_rumble_filter(self, rf);
-    var ga_ng2 = garjan_noise_new(NOISE_WHITE, 1337);
+    var ga_ng2 = garjan_noise_new_a(al, NOISE_WHITE, 1337);
     if (garjan_is_err(ga_ng2) == 1) { return ga_ng2; }
     Thunder_set_crack_noise(self, ga_ng2);
-    var ga_ng3 = garjan_noise_new(NOISE_BROWN, 1338);
+    var ga_ng3 = garjan_noise_new_a(al, NOISE_BROWN, 1338);
     if (garjan_is_err(ga_ng3) == 1) { return ga_ng3; }
     Thunder_set_rumble_noise(self, ga_ng3);
     return GARJAN_OK;
@@ -334,20 +347,28 @@ fn thunder_build_naad(self) {
 # or a negative code.
 #must_use
 fn thunder_new(distance_m, sample_rate) {
+    return thunder_new_a(default_alloc(), distance_m, sample_rate);
+}
+
+# thunder_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn thunder_new_a(al, distance_m, sample_rate) {
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
     var dist = f64_max(distance_m, f64_from(10));
 
-    var self = garjan_alloc(sizeof(Thunder));
+    var self = garjan_alloc_a(al, sizeof(Thunder));
     if (garjan_is_err(self) == 1) { return self; }
+    Thunder_set_al(self, al);
     Thunder_set_distance_m(self, dist);
     Thunder_set_speed_of_sound(self, THUNDER_SPEED_OF_SOUND);
     Thunder_set_sample_rate(self, sample_rate);
     Thunder_set_sample_position(self, 0);
-    var ga_rng3 = rng_new(1337);
+    var ga_rng3 = rng_new_a(al, 1337);
     if (garjan_is_err(ga_rng3) == 1) { return ga_rng3; }
     Thunder_set_rng(self, ga_rng3);
-    var ga_dcb4 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb4 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb4) == 1) { return ga_dcb4; }
     Thunder_set_dc_blocker(self, ga_dcb4);
     var b = thunder_build_naad(self);
@@ -449,7 +470,7 @@ fn thunder_process_block(self, output) {
 # Synthesize `duration` seconds of thunder audio into a fresh vec.
 #must_use
 fn thunder_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Thunder_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Thunder_al(self), Thunder_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     thunder_process_block(self, output);
     return output;
@@ -502,6 +523,7 @@ fn thunder_from_json_str(json) {
     if (garjan_is_err(vsr) == 1) { return vsr; }
     var self = garjan_alloc(sizeof(Thunder));
     if (garjan_is_err(self) == 1) { return self; }
+    Thunder_set_al(self, default_alloc());
     Thunder_set_distance_m(self, f64_max(ThunderParams_distance_m(p), f64_from(10)));
     Thunder_set_sample_rate(self, ThunderParams_sample_rate(p));
     Thunder_set_sample_position(self, ThunderParams_sample_position(p));
@@ -574,26 +596,28 @@ struct Wind {
     noise_gen;
     shape_filter;
     gust_lfo;
+    al;    # the Allocator all of it comes from
 }
 
 # Build/refresh the naad components from speed/gustiness/sample_rate. Shared by
 # wind_new and wind_from_json_str. Returns GARJAN_OK or a negative code.
 fn wind_build_naad(self) {
+    var al = Wind_al(self);
     var sr = Wind_sample_rate(self);
     var speed = Wind_speed(self);
     var gustiness = Wind_gustiness(self);
     # cutoff = ((speed/30).clamp(0.05, 1) * 8000).clamp(50, 8000)
     var ratio = f64_clamp(f64_div(speed, f64_from(30)), f64_div(f64_from(5), f64_from(100)), F64_ONE);
     var cutoff = f64_clamp(f64_mul(ratio, f64_from(8000)), f64_from(50), f64_from(8000));
-    var sf = filter_svf_new(cutoff, F64_HALF, sr);
+    var sf = _garjan_svf_new_a(al, cutoff, F64_HALF, sr);
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Wind_set_shape_filter(self, sf);
     # gust_rate = 0.3 + gustiness*2
     var gust_rate = f64_add(f64_div(f64_from(3), f64_from(10)), f64_mul(gustiness, F64_TWO));
-    var lfo = modulation_lfo_new(MODULATION_LFO_SINE, gust_rate, sr);
+    var lfo = _garjan_lfo_new_a(al, MODULATION_LFO_SINE, gust_rate, sr);
     if (garjan_is_err(lfo) == 1) { return garjan_map_naad_error(lfo); }
     Wind_set_gust_lfo(self, lfo);
-    var ga_ng4 = garjan_noise_new(NOISE_PINK, 4201);
+    var ga_ng4 = garjan_noise_new_a(al, NOISE_PINK, 4201);
     if (garjan_is_err(ga_ng4) == 1) { return ga_ng4; }
     Wind_set_noise_gen(self, ga_ng4);
     return GARJAN_OK;
@@ -602,21 +626,29 @@ fn wind_build_naad(self) {
 # Creates a new wind synthesizer. Returns a pointer or a negative code.
 #must_use
 fn wind_new(speed, gustiness, sample_rate) {
+    return wind_new_a(default_alloc(), speed, gustiness, sample_rate);
+}
+
+# wind_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn wind_new_a(al, speed, gustiness, sample_rate) {
     var e = garjan_validate_sample_rate(sample_rate);
     if (garjan_is_err(e) == 1) { return e; }
     var spd = f64_max(speed, 0);
     var gust = f64_clamp(gustiness, 0, F64_ONE);
 
-    var self = garjan_alloc(sizeof(Wind));
+    var self = garjan_alloc_a(al, sizeof(Wind));
     if (garjan_is_err(self) == 1) { return self; }
+    Wind_set_al(self, al);
     Wind_set_speed(self, spd);
     Wind_set_gustiness(self, gust);
     Wind_set_sample_rate(self, sample_rate);
     Wind_set_sample_position(self, 0);
-    var ga_rng5 = rng_new(4201);
+    var ga_rng5 = rng_new_a(al, 4201);
     if (garjan_is_err(ga_rng5) == 1) { return ga_rng5; }
     Wind_set_rng(self, ga_rng5);
-    var ga_dcb6 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb6 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb6) == 1) { return ga_dcb6; }
     Wind_set_dc_blocker(self, ga_dcb6);
     var b = wind_build_naad(self);
@@ -659,7 +691,7 @@ fn wind_process_block(self, output) {
 # Synthesize `duration` seconds of wind audio into a fresh vec.
 #must_use
 fn wind_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Wind_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Wind_al(self), Wind_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     wind_process_block(self, output);
     return output;
@@ -712,6 +744,7 @@ fn wind_from_json_str(json) {
     if (garjan_is_err(vsr) == 1) { return vsr; }
     var self = garjan_alloc(sizeof(Wind));
     if (garjan_is_err(self) == 1) { return self; }
+    Wind_set_al(self, default_alloc());
     Wind_set_speed(self, f64_max(WindParams_speed(p), 0));
     Wind_set_gustiness(self, f64_clamp(WindParams_gustiness(p), 0, F64_ONE));
     Wind_set_sample_rate(self, WindParams_sample_rate(p));

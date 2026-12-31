@@ -28,9 +28,15 @@ var GARJAN_DCB_R_MAX = 0x3FEFFF2E48E8A71E;   # 0.9999
 # R = clamp(1 - TAU*10/sample_rate, 0.9, 0.9999).
 #must_use
 fn garjan_dcblocker_new(sample_rate) {
+    return garjan_dcblocker_new_a(default_alloc(), sample_rate);
+}
+
+# garjan_dcblocker_new_a -- the same blocker, out of the Allocator `al` (ADR-0018).
+#must_use
+fn garjan_dcblocker_new_a(al, sample_rate) {
     var raw = f64_sub(F64_ONE, f64_div(f64_mul(F64_TAU, f64_from(10)), sample_rate));
     var r = f64_clamp(raw, GARJAN_DCB_R_MIN, GARJAN_DCB_R_MAX);
-    var self = garjan_alloc(sizeof(GarjanDcBlocker));
+    var self = garjan_alloc_a(al, sizeof(GarjanDcBlocker));
     if (garjan_is_err(self) == 1) { return self; }
     GarjanDcBlocker_set_x_prev(self, 0);
     GarjanDcBlocker_set_y_prev(self, 0);
@@ -169,11 +175,17 @@ fn garjan_validate_sample_count(num) {
 # GARJAN_ERR_ALLOCATION.
 #must_use
 fn garjan_vec_zeros(n) {
+    return garjan_vec_zeros_a(default_alloc(), n);
+}
+
+# garjan_vec_zeros_a -- the same vec, out of the Allocator `al`.
+#must_use
+fn garjan_vec_zeros_a(al, n) {
     # Every caller asks for at most GARJAN_MAX_SAMPLES; past 2^61 the byte size would wrap.
     if (n < 0 || n > GARJAN_MAX_SAMPLES) { return GARJAN_ERR_INVALID_PARAMETER; }
     var data = 0;    # n = 0 needs no buffer, and alloc(0) is a refusal
     if (n > 0) {
-        data = garjan_alloc(n * 8);
+        data = garjan_alloc_a(al, n * 8);
         if (garjan_is_err(data) == 1) { return data; }
     }
     var i = 0;
@@ -181,7 +193,7 @@ fn garjan_vec_zeros(n) {
         store64(data + i * 8, 0);
         i = i + 1;
     }
-    var v = vec_from_buf(data, n, n);
+    var v = vec_from_buf_a(al, data, n, n);
     if (v == 0) { return GARJAN_ERR_ALLOCATION; }
     return v;
 }
@@ -192,22 +204,143 @@ fn garjan_vec_zeros(n) {
 # so a new guard lands in one place, not in a 21-site rollout.
 #must_use
 fn garjan_synth_buffer(sample_rate, duration) {
+    return garjan_synth_buffer_a(default_alloc(), sample_rate, duration);
+}
+
+# garjan_synth_buffer_a -- the same check and buffer, out of the Allocator `al`.
+#must_use
+fn garjan_synth_buffer_a(al, sample_rate, duration) {
     var e = garjan_validate_duration(duration);
     if (garjan_is_err(e) == 1) { return e; }
     var num = f64_to(f64_mul(sample_rate, duration));
     var c = garjan_validate_sample_count(num);
     if (garjan_is_err(c) == 1) { return c; }
-    return garjan_vec_zeros(num);
+    return garjan_vec_zeros_a(al, num);
 }
 
-# naad's noise_new, checked. Its one failure is a refused allocation, a negative code since
-# naad 2.3.4, which must not be stored as a component pointer (ADR-0005). Returns the
-# generator or GARJAN_ERR_ALLOCATION.
+# A naad noise generator, checked. Its one failure is a refused allocation, a negative code,
+# which must not be stored as a component pointer (ADR-0005). Returns the generator or
+# GARJAN_ERR_ALLOCATION.
 #must_use
 fn garjan_noise_new(noise_type, seed) {
-    var ng = noise_new(noise_type, seed);
+    return garjan_noise_new_a(default_alloc(), noise_type, seed);
+}
+
+# garjan_noise_new_a -- the same generator, out of the Allocator `al`.
+#must_use
+fn garjan_noise_new_a(al, noise_type, seed) {
+    var ng = _garjan_noise_new_a(al, noise_type, seed);
     if (ng == 0 || garjan_is_err(ng) == 1) { return GARJAN_ERR_ALLOCATION; }
     return ng;
+}
+
+# ================================================================
+# naad's parts out of an Allocator (2.9.2, ADR-0018). The constructors of the naad garjan
+# pins only know alloc(), so garjan builds these four itself: the fields naad 2.3.6 sets, in
+# its order, and its refusals. A second copy, until the pin moves to 2.3.9 or later, which
+# has noise_new_a, filter_biquad_new_a, filter_svf_new_a and modulation_lfo_new_a.
+# tests/allocator.tcyr holds each to naad's own, word for word. Each returns the object or a
+# negative NAAD_ERR_*, NAAD_ERR_ALLOCATION when `al` has nothing left.
+# ================================================================
+
+# noise_new.
+#must_use
+fn _garjan_noise_new_a(al, noise_type, seed) {
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    var state = seed;
+    if (state == 0) { state = 1; }
+    store64(rng, state);
+    var octaves = vec_with_capacity_a(al, NOISE_PINK_OCTAVES);
+    if (octaves == 0) { return NAAD_ERR_ALLOCATION; }
+    var sum = 0;
+    var i = 0;
+    while (i < NOISE_PINK_OCTAVES) {
+        var val = 0;
+        if (noise_type == NOISE_PINK) {
+            val = xorshift32_signed_f32(rng);
+            sum = f64_add(sum, val);
+        }
+        vec_push(octaves, val);    # it has the room
+        i = i + 1;
+    }
+    var g = alloc_via(al, sizeof(NoiseGenerator));
+    if (g == 0) { return NAAD_ERR_ALLOCATION; }
+    NoiseGenerator_set_noise_type(g, noise_type);
+    NoiseGenerator_set_rng(g, rng);
+    NoiseGenerator_set_pink_octaves(g, octaves);
+    NoiseGenerator_set_pink_counter(g, 0);
+    NoiseGenerator_set_pink_running_sum(g, sum);
+    NoiseGenerator_set_brown_prev(g, 0);
+    return g;
+}
+
+# filter_biquad_new.
+#must_use
+fn _garjan_biquad_new_a(al, filter_type, sample_rate, frequency, q) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    e = validate_frequency(frequency, sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if (f64_le(q, 0) == 1 || naad_is_finite(q) == 0) { return NAAD_ERR_INVALID_PARAMETER; }
+    if (filter_type < NAAD_FILTER_LOWPASS || filter_type > NAAD_FILTER_PEAK) { return NAAD_ERR_INVALID_PARAMETER; }
+    var f = alloc_via(al, sizeof(BiquadFilter));
+    if (f == 0) { return NAAD_ERR_ALLOCATION; }
+    BiquadFilter_set_b0(f, F64_ONE);
+    BiquadFilter_set_b1(f, 0);
+    BiquadFilter_set_b2(f, 0);
+    BiquadFilter_set_a1(f, 0);
+    BiquadFilter_set_a2(f, 0);
+    BiquadFilter_set_z1(f, 0);
+    BiquadFilter_set_z2(f, 0);
+    BiquadFilter_set_filter_type(f, filter_type);
+    BiquadFilter_set_sample_rate(f, sample_rate);
+    BiquadFilter_set_frequency(f, frequency);
+    BiquadFilter_set_q(f, q);
+    BiquadFilter_set_gain_db(f, 0);
+    filter_biquad_compute_coefficients(f);
+    return f;
+}
+
+# filter_svf_new.
+#must_use
+fn _garjan_svf_new_a(al, frequency, q, sample_rate) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    e = validate_frequency(frequency, sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if (f64_le(q, 0) == 1 || naad_is_finite(q) == 0) { return NAAD_ERR_INVALID_PARAMETER; }
+    var f = alloc_via(al, sizeof(StateVariableFilter));
+    if (f == 0) { return NAAD_ERR_ALLOCATION; }
+    StateVariableFilter_set_sample_rate(f, sample_rate);
+    StateVariableFilter_set_ic1eq(f, 0);
+    StateVariableFilter_set_ic2eq(f, 0);
+    filter_svf_set_params(f, frequency, q);    # stores both and works out the coefficients
+    return f;
+}
+
+# modulation_lfo_new.
+#must_use
+fn _garjan_lfo_new_a(al, shape, frequency, sample_rate) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if (f64_lt(frequency, 0) == 1 || naad_is_finite(frequency) == 0) { return NAAD_ERR_INVALID_PARAMETER; }
+    if (shape < MODULATION_LFO_SINE || shape > MODULATION_LFO_SAMPLE_AND_HOLD) { return NAAD_ERR_INVALID_PARAMETER; }
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    store64(rng, MODULATION_SH_SEED);
+    var first = xorshift32_signed_f32(rng);
+    var l = alloc_via(al, sizeof(Lfo));
+    if (l == 0) { return NAAD_ERR_ALLOCATION; }
+    Lfo_set_shape(l, shape);
+    Lfo_set_frequency(l, frequency);
+    Lfo_set_sample_rate(l, sample_rate);
+    Lfo_set_phase(l, 0);
+    Lfo_set_mode(l, MODULATION_LFO_BIPOLAR);
+    Lfo_set_depth(l, F64_ONE);
+    Lfo_set_sh_value(l, first);
+    Lfo_set_rng(l, rng);
+    return l;
 }
 
 # ================================================================

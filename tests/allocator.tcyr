@@ -1,0 +1,607 @@
+# allocator.tcyr -- the ..._a forms: all memory from the Allocator a caller hands in
+# (2.9.2, ADR-0018).
+#
+# kiran makes a synth for each rain, footstep and blow that somebody hears, and gives its
+# memory back when nobody does. Every form with `_a` has to take all it needs from its
+# Allocator, then and later, sound as the form without `_a` does, and answer
+# GARJAN_ERR_ALLOCATION when there is nothing left. alloc_used() counts what the global heap
+# gave out: it must stand still. tests/allocation.tcyr holds the forms without `_a` to a
+# refusal in the same way.
+#
+# garjan builds naad's parts itself, because the constructors of the naad it pins only know
+# alloc(). The first group holds each of those copies to naad's own, word for word.
+
+include "tests/kinds.cyr"
+
+alloc_init();
+sakshi_set_level(SK_FATAL);    # each refusal logs an error, and there are thousands
+SR = f64_from(44100);
+
+# ================================================================
+# An Allocator whose bytes arrive full of 0x41. After al_left requests it refuses: every
+# one from there on, or with al_once the next one alone. al_asked counts them.
+# ================================================================
+var AL_BYTES = 0x800000;    # 8 MiB, touched only as far as a case allocates
+var al_base = alloc(AL_BYTES);
+var al_at = 0;
+var al_left = 0 - 1;        # requests until the refusals begin; below 0, none come
+var al_once = 0;
+var al_asked = 0;
+
+# al_alloc(state, size) -- the next `size` bytes, all 0x41, or 0.
+fn al_alloc(state, size) {
+    al_asked = al_asked + 1;
+    if (al_left == 0) {
+        if (al_once == 1) { al_left = 0 - 1; }
+        return 0;
+    }
+    if (al_left > 0) { al_left = al_left - 1; }
+    if (size <= 0) { return 0; }
+    var n = (size + 15) & (0 - 16);
+    if (al_at + n > AL_BYTES) { return 0; }
+    var p = al_base + al_at;
+    al_at = al_at + n;
+    memset(p, 0x41, n);
+    return p;
+}
+# al_realloc(...) -- a fresh block with the old bytes copied in.
+fn al_realloc(state, old, old_size, new_size) {
+    var p = al_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    var keep = old_size;
+    if (new_size < keep) { keep = new_size; }
+    if (old != 0) { memcpy(p, old, keep); }
+    return p;
+}
+# al_free(...) -- keeps everything until the reset, as an arena does.
+fn al_free(state, p) { return 0; }
+# al_reset(state) -- hand the same bytes out again.
+fn al_reset(state) { al_at = 0; return 0; }
+var AL = allocator_new(&al_alloc, &al_realloc, &al_free, &al_reset, 0);
+
+# al_open(left) -- everything back, and refusals after `left` requests.
+fn al_open(left) {
+    reset_via(AL);
+    al_left = left;
+    al_asked = 0;
+    return AL;
+}
+
+# ================================================================
+# FNV-1a over 64-bit words.
+# ================================================================
+var hash = 0;
+# mix_word(v) -- fold v into the hash.
+fn mix_word(v) { hash = (hash ^ v) * 0x100000001B3; return 0; }
+# mix_vec(v) -- fold a vec's length and every element in.
+fn mix_vec(v) {
+    mix_word(vec_len(v));
+    for (var i = 0; i < vec_len(v); i = i + 1) { mix_word(vec_get(v, i)); }
+    return 0;
+}
+# mix_part(p, n) -- fold a struct's first n words in.
+fn mix_part(p, n) {
+    for (var i = 0; i < n; i = i + 1) { mix_word(load64(p + i * 8)); }
+    return 0;
+}
+
+# ================================================================
+# How many words of two objects differ. A field that points somewhere is told by `skip`, a
+# bit for each, and compared by what it points to.
+# ================================================================
+fn words_off(a, b, size, skip) {
+    if (a <= 0 || b <= 0) { return size; }
+    var off = 0;
+    for (var i = 0; i < size / 8; i = i + 1) {
+        if (((skip >> i) & 1) == 0) {
+            if (load64(a + i * 8) != load64(b + i * 8)) { off = off + 1; }
+        }
+    }
+    return off;
+}
+# vecs_off(a, b) -- how many elements of two vecs differ, a length that does counting too.
+fn vecs_off(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 1 + vec_len(a) + vec_len(b); }
+    var off = 0;
+    for (var i = 0; i < vec_len(a); i = i + 1) {
+        if (vec_get(a, i) != vec_get(b, i)) { off = off + 1; }
+    }
+    return off;
+}
+
+test_group("naad's parts, built here, are what naad builds");
+var al = al_open(0 - 1);
+for (var t = NOISE_WHITE; t <= NOISE_BROWN; t = t + 1) {
+    var ours = _garjan_noise_new_a(al, t, 41 * t);
+    var theirs = noise_new(t, 41 * t);
+    assert_eq(words_off(ours, theirs, sizeof(NoiseGenerator), 0x6), 0, "a noise generator");
+    assert_eq(load64(NoiseGenerator_rng(ours)), load64(NoiseGenerator_rng(theirs)), "its random state");
+    assert_eq(vecs_off(NoiseGenerator_pink_octaves(ours), NoiseGenerator_pink_octaves(theirs)), 0, "its octaves");
+}
+for (var t = NAAD_FILTER_LOWPASS; t <= NAAD_FILTER_PEAK; t = t + 1) {
+    assert_eq(words_off(_garjan_biquad_new_a(al, t, SR, f64_from(900), 1.5),
+        filter_biquad_new(t, SR, f64_from(900), 1.5), sizeof(BiquadFilter), 0), 0, "a filter");
+}
+for (var k = 1; k < 9; k = k + 1) {
+    var freq = f64_from(k * 700);
+    var q = f64_div(f64_from(k), 5.0);
+    assert_eq(words_off(_garjan_svf_new_a(al, freq, q, SR), filter_svf_new(freq, q, SR),
+        sizeof(StateVariableFilter), 0), 0, "a state variable filter");
+}
+for (var t = MODULATION_LFO_SINE; t <= MODULATION_LFO_SAMPLE_AND_HOLD; t = t + 1) {
+    var ours = _garjan_lfo_new_a(al, t, f64_from(3), SR);
+    var theirs = modulation_lfo_new(t, f64_from(3), SR);
+    assert_eq(words_off(ours, theirs, sizeof(Lfo), 1 << 7), 0, "an LFO");
+    assert_eq(load64(Lfo_rng(ours)), load64(Lfo_rng(theirs)), "and its random state");
+}
+
+test_group("and what naad refuses, they refuse with the same code, and take nothing");
+var NAN = 0x7FF8000000000000;
+var HZ = f64_from(900);
+al = al_open(0 - 1);
+assert_eq(_garjan_biquad_new_a(al, 0, 0, HZ, F64_ONE), filter_biquad_new(0, 0, HZ, F64_ONE), "a filter at no rate");
+assert_eq(_garjan_biquad_new_a(al, 0, SR, SR, F64_ONE), filter_biquad_new(0, SR, SR, F64_ONE), "above Nyquist");
+assert_eq(_garjan_biquad_new_a(al, 0, SR, HZ, NAN), filter_biquad_new(0, SR, HZ, NAN), "a NaN for its width");
+assert_eq(_garjan_biquad_new_a(al, 0, SR, HZ, 0), filter_biquad_new(0, SR, HZ, 0), "no width");
+assert_eq(_garjan_biquad_new_a(al, 8, SR, HZ, F64_ONE), filter_biquad_new(8, SR, HZ, F64_ONE), "a type there is not");
+assert_eq(_garjan_biquad_new_a(al, 0 - 1, SR, HZ, F64_ONE), filter_biquad_new(0 - 1, SR, HZ, F64_ONE), "nor this");
+assert_eq(_garjan_svf_new_a(al, HZ, F64_ONE, NAN), filter_svf_new(HZ, F64_ONE, NAN), "an SVF at a NaN rate");
+assert_eq(_garjan_svf_new_a(al, SR, F64_ONE, SR), filter_svf_new(SR, F64_ONE, SR), "above Nyquist");
+assert_eq(_garjan_svf_new_a(al, HZ, 0, SR), filter_svf_new(HZ, 0, SR), "of no width");
+assert_eq(_garjan_svf_new_a(al, HZ, NAN, SR), filter_svf_new(HZ, NAN, SR), "of a NaN width");
+assert_eq(_garjan_lfo_new_a(al, 0, HZ, 0), modulation_lfo_new(0, HZ, 0), "an LFO at no rate");
+assert_eq(_garjan_lfo_new_a(al, 0, NAN, SR), modulation_lfo_new(0, NAN, SR), "of a NaN frequency");
+assert_eq(_garjan_lfo_new_a(al, 0, f64_from(0 - 1), SR), modulation_lfo_new(0, f64_from(0 - 1), SR), "a negative one");
+assert_eq(_garjan_lfo_new_a(al, 9, F64_ONE, SR), modulation_lfo_new(9, F64_ONE, SR), "a shape there is not");
+assert_eq(_garjan_lfo_new_a(al, 0 - 1, F64_ONE, SR), modulation_lfo_new(0 - 1, F64_ONE, SR), "nor this");
+assert_eq(al_asked, 0, "none of them asked for memory");
+
+# ================================================================
+# The synths. `al` 0 means the form without `_a`, `t` is one of the synth's types.
+# ================================================================
+# part_of(t, n) -- t / n, a strength.
+fn part_of(t, n) { return f64_div(f64_from(t), f64_from(n)); }
+
+# Each make_* builds one.
+# Fire.
+fn make_fire(al, t) {
+    if (al == 0) { return fire_new(part_of(t + 1, 4), SR); }
+    return fire_new_a(al, part_of(t + 1, 4), SR);
+}
+# Thunder, from 10 m away to 1,210.
+fn make_thunder(al, t) {
+    if (al == 0) { return thunder_new(f64_from(10 + t * 600), SR); }
+    return thunder_new_a(al, f64_from(10 + t * 600), SR);
+}
+# Rain.
+fn make_rain(al, t) {
+    if (al == 0) { return rain_new(t, SR); }
+    return rain_new_a(al, t, SR);
+}
+# Wind, from 4 to 31 m/s.
+fn make_wind(al, t) {
+    if (al == 0) { return wind_new(f64_from(4 + 9 * t), part_of(t, 3), SR); }
+    return wind_new_a(al, f64_from(4 + 9 * t), part_of(t, 3), SR);
+}
+# Water.
+fn make_water(al, t) {
+    if (al == 0) { return water_new(t, F64_HALF, SR); }
+    return water_new_a(al, t, F64_HALF, SR);
+}
+# Precipitation.
+fn make_precipitation(al, t) {    # 24 of them are hail, snow and rain on each of the eight surfaces
+    if (al == 0) { return precipitation_new(t % 3, t / 3 % 3, t % 8, SR); }
+    return precipitation_new_a(al, t % 3, t / 3 % 3, t % 8, SR);
+}
+# Bubbles.
+fn make_bubble(al, t) {
+    if (al == 0) { return bubble_new(t, SR); }
+    return bubble_new_a(al, t, SR);
+}
+# A blow on each material.
+fn make_impact(al, t) {
+    if (al == 0) { return impact_new(t, SR); }
+    return impact_new_a(al, t, SR);
+}
+# Steps on each terrain, in each way to move.
+fn make_footstep(al, t) {
+    if (al == 0) { return footstep_new(t % 8, t / 8, SR); }
+    return footstep_new_a(al, t % 8, t / 8, SR);
+}
+# Something that scrapes on each material.
+fn make_friction(al, t) {
+    if (al == 0) { return friction_new(t % 3, t, SR); }
+    return friction_new_a(al, t % 3, t, SR);
+}
+# A creak.
+fn make_creak(al, t) {
+    if (al == 0) { return creak_new(t, SR); }
+    return creak_new_a(al, t, SR);
+}
+# Something that rolls on each material.
+fn make_rolling(al, t) {
+    if (al == 0) { return rolling_new(t % 4, t, SR); }
+    return rolling_new_a(al, t % 4, t, SR);
+}
+# Leaves.
+fn make_foliage(al, t) {
+    if (al == 0) { return foliage_new(t, SR); }
+    return foliage_new_a(al, t, SR);
+}
+# A whoosh.
+fn make_whoosh(al, t) {
+    if (al == 0) { return whoosh_new(t, SR); }
+    return whoosh_new_a(al, t, SR);
+}
+# A whistle.
+fn make_whistle(al, t) {
+    if (al == 0) { return whistle_new(t, SR); }
+    return whistle_new_a(al, t, SR);
+}
+# Cloth.
+fn make_cloth(al, t) {
+    if (al == 0) { return cloth_new(t, SR); }
+    return cloth_new_a(al, t, SR);
+}
+# An insect.
+fn make_insect(al, t) {
+    if (al == 0) { return insect_new(t, SR); }
+    return insect_new_a(al, t, SR);
+}
+# Five insects.
+fn make_swarm(al, t) {
+    if (al == 0) { return insect_new_swarm(t, 5, SR); }
+    return insect_new_swarm_a(al, t, 5, SR);
+}
+# Wings.
+fn make_wingflap(al, t) {
+    if (al == 0) { return wingflap_new(t, SR); }
+    return wingflap_new_a(al, t, SR);
+}
+# The sea from below.
+fn make_underwater(al, t) {
+    if (al == 0) { return underwater_new(t, SR); }
+    return underwater_new_a(al, t, SR);
+}
+# Surf.
+fn make_surf(al, t) {
+    if (al == 0) { return surf_new(t, SR); }
+    return surf_new_a(al, t, SR);
+}
+# Ambience.
+fn make_texture(al, t) {
+    if (al == 0) { return texture_new(t, F64_HALF, SR); }
+    return texture_new_a(al, t, F64_HALF, SR);
+}
+# The other names of three of them.
+fn make_ambience(al, t) {
+    if (al == 0) { return ambient_texture_new(t, F64_HALF, SR); }
+    return ambient_texture_new_a(al, t, F64_HALF, SR);
+}
+# Metal on each material.
+fn make_interaction(al, t) {
+    if (al == 0) { return impact_new_interaction(MATERIAL_METAL, t, SR); }
+    return impact_new_interaction_a(al, MATERIAL_METAL, t, SR);
+}
+# Precipitation out of its builder.
+fn make_built_hail(al, t) {
+    if (al == 0) { return precipitation_builder_build(precipitation_builder_new(SR)); }
+    var b = precipitation_builder_new_a(al, SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return precipitation_builder_build_a(al, b);
+}
+# Footsteps out of theirs.
+fn make_built_steps(al, t) {
+    if (al == 0) { return footstep_builder_build(footstep_builder_new(SR)); }
+    var b = footstep_builder_new_a(al, SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return footstep_builder_build_a(al, b);
+}
+# Friction out of its own.
+fn make_built_scrape(al, t) {
+    if (al == 0) { return friction_builder_build(friction_builder_new(SR)); }
+    var b = friction_builder_new_a(al, SR);
+    if (garjan_is_err(b) == 1) { return b; }
+    return friction_builder_build_a(al, b);
+}
+# Four blows of an impact, each at a velocity of its own.
+fn four_blows(o, dur) {
+    for (var how = IMPACT_TAP; how <= IMPACT_SHATTER; how = how + 1) {
+        var v = impact_synthesize_velocity(o, how, part_of(how + 1, 5));
+        if (garjan_is_err(v) == 1) { return v; }
+        mix_vec(v);
+    }
+    return impact_synthesize(o, IMPACT_STRIKE);
+}
+
+# ================================================================
+# One case. MAKE, PLAY and SYNTH say of which synth.
+# ================================================================
+var MAKE = 0; var PLAY = 0; var SYNTH = 0;
+var block = garjan_vec_zeros(1500);
+var kept_asking = 0;           # blocks that asked for memory
+# run(al, t) -- build it, play three blocks, and render one out of what the synth keeps for
+# later. Returns 0 or the first error.
+fn run(al, t) {
+    hash = 0xCBF29CE484222325;
+    var o = fncall2(MAKE, al, t);
+    if (o <= 0) { return o; }
+    var asked = al_asked;
+    for (var b = 0; b < 3; b = b + 1) {
+        var e = fncall2(PLAY, o, block);
+        if (garjan_is_err(e) == 1) { return e; }
+        mix_vec(block);
+    }
+    if (al_asked != asked) { kept_asking = kept_asking + 1; }
+    var out = fncall2(SYNTH, o, garjan_frac(5, 100));
+    if (garjan_is_err(out) == 1) { return out; }
+    mix_vec(out);
+    return 0;
+}
+
+var refusals = 0;
+# say_count(n, what) -- prints both.
+fn say_count(n, what) {
+    var sb = str_builder_new();
+    str_builder_add_int(sb, n);
+    str_builder_add_cstr(sb, what);
+    var s = str_builder_build(sb);
+    return sys_write(1, str_data(s), str_len(s));
+}
+# held(f, arg) -- f(AL, arg) gives the hash that f(0, arg) does, twice over the same bytes,
+# and takes nothing from the global heap. Then it runs with every request refused from the
+# nth on, for one n after the other, and with the nth refused alone: GARJAN_ERR_ALLOCATION
+# each time.
+fn held(name, f, arg) {
+    assert_eq(fncall2(f, 0, arg), 0, name);
+    var want = hash;
+    var before = alloc_used();
+    assert_eq(fncall2(f, al_open(0 - 1), arg), 0, "out of the Allocator");
+    assert_eq(hash, want, "the same bits");
+    var needs = al_asked;
+    assert_eq(fncall2(f, al_open(needs), arg), 0, "again, with nothing to spare");
+    assert_eq(hash, want, "the same");
+    var wrong = 0;
+    for (var n = 0; n < needs; n = n + 1) {
+        if (fncall2(f, al_open(n), arg) != GARJAN_ERR_ALLOCATION) { wrong = wrong + 1; }
+        al_once = 1;
+        if (fncall2(f, al_open(n), arg) != GARJAN_ERR_ALLOCATION) { wrong = wrong + 1; }
+        al_once = 0;
+        refusals = refusals + 2;
+    }
+    assert(needs > 0, "it asked for memory");
+    assert_eq(wrong, 0, "every refusal is GARJAN_ERR_ALLOCATION");
+    assert_eq(alloc_used() - before, 0, "nothing came from alloc()");
+    return 0;
+}
+# synth(name, make, play, synthesize, types) -- `held` for each type of one synth.
+fn synth(name, make, play, synthesize, types) {
+    MAKE = make; PLAY = play; SYNTH = synthesize;
+    for (var t = 0; t < types; t = t + 1) { held(name, &run, t); }
+    return 0;
+}
+# each_synth(visit) -- visit(name, make, play, synthesize, how many types) for all of them.
+fn each_synth(visit) {
+    fncall5(visit, "fire", &make_fire, &fire_process_block, &fire_synthesize, 4);
+    fncall5(visit, "thunder", &make_thunder, &play_thunder, &thunder_synthesize, 3);
+    fncall5(visit, "rain", &make_rain, &rain_process_block, &rain_synthesize, 4);
+    fncall5(visit, "wind", &make_wind, &wind_process_block, &wind_synthesize, 4);
+    fncall5(visit, "water", &make_water, &water_process_block, &water_synthesize, 4);
+    fncall5(visit, "precipitation", &make_precipitation, &play_precipitation, &precipitation_synthesize, 24);
+    fncall5(visit, "bubbles", &make_bubble, &play_bubble, &bubble_synthesize, 4);
+    fncall5(visit, "a blow", &make_impact, &play_impact, &four_blows, 10);
+    fncall5(visit, "footsteps", &make_footstep, &play_footstep, &footstep_synthesize, 32);
+    fncall5(visit, "friction", &make_friction, &play_friction, &friction_synthesize, 10);
+    fncall5(visit, "a creak", &make_creak, &play_creak, &creak_synthesize, 4);
+    fncall5(visit, "rolling", &make_rolling, &play_rolling, &rolling_synthesize, 10);
+    fncall5(visit, "foliage", &make_foliage, &play_foliage, &foliage_synthesize, 3);
+    fncall5(visit, "a whoosh", &make_whoosh, &play_whoosh, &whoosh_synthesize, 4);
+    fncall5(visit, "a whistle", &make_whistle, &play_whistle, &whistle_synthesize, 4);
+    fncall5(visit, "cloth", &make_cloth, &play_cloth, &cloth_synthesize, 4);
+    fncall5(visit, "an insect", &make_insect, &play_insect, &insect_synthesize, 3);
+    fncall5(visit, "five insects", &make_swarm, &play_insect, &insect_synthesize, 3);
+    fncall5(visit, "wings", &make_wingflap, &play_wingflap, &wingflap_synthesize, 3);
+    fncall5(visit, "under water", &make_underwater, &play_underwater, &underwater_synthesize, 3);
+    fncall5(visit, "surf", &make_surf, &play_surf, &surf_synthesize, 4);
+    fncall5(visit, "ambience", &make_texture, &texture_process_block, &texture_synthesize, 6);
+    fncall5(visit, "ambience, its long name", &make_ambience, &texture_process_block, &texture_synthesize, 1);
+    fncall5(visit, "metal on something", &make_interaction, &play_impact, &four_blows, 2);
+    fncall5(visit, "hail from its builder", &make_built_hail, &play_precipitation, &precipitation_synthesize, 1);
+    fncall5(visit, "steps from theirs", &make_built_steps, &play_footstep, &footstep_synthesize, 1);
+    fncall5(visit, "scraping from its own", &make_built_scrape, &play_friction, &friction_synthesize, 1);
+    return 0;
+}
+
+test_group("the synths, every type of each");
+each_synth(&synth);
+assert(refusals > 4000, "thousands of refusals");
+say_count(refusals, " refusals\n");
+assert_eq(kept_asking, 0, "and no block asked for anything");
+
+# ================================================================
+# What they are made of.
+# ================================================================
+# case_material(al, m) -- the properties and the modes of a material.
+fn case_material(al, m) {
+    hash = 0xCBF29CE484222325;
+    var p = 0;
+    var c = 0;
+    if (al == 0) { p = material_properties(m); } else { p = material_properties_a(al, m); }
+    if (garjan_is_err(p) == 1) { return p; }
+    mix_part(p, 5);
+    if (al == 0) { c = material_mode_config(m); } else { c = material_mode_config_a(al, m); }
+    if (garjan_is_err(c) == 1) { return c; }
+    mix_part(c, 3);
+    return 0;
+}
+# mix_bank(b) -- every vec of a modal bank.
+fn mix_bank(b) {
+    mix_vec(ModalBank_coeff_re(b)); mix_vec(ModalBank_coeff_im(b)); mix_vec(ModalBank_amplitude(b));
+    mix_vec(ModalBank_frequency(b)); mix_vec(ModalBank_decay(b));
+    mix_vec(ModalBank_state_re(b)); mix_vec(ModalBank_state_im(b));
+    return mix_word(ModalBank_sample_rate(b));
+}
+# case_modes(al, pattern) -- a bank of forty modes.
+fn case_modes(al, pattern) {    # forty, more than a new vec holds
+    hash = 0xCBF29CE484222325;
+    var specs = 0;
+    var b = 0;
+    var glass = 0;
+    if (al == 0) { glass = material_properties(MATERIAL_GLASS); }
+    else { glass = material_properties_a(al, MATERIAL_GLASS); }
+    if (garjan_is_err(glass) == 1) { return glass; }
+    if (al == 0) { specs = generate_modes(glass, pattern, 40, F64_ONE); }
+    else { specs = generate_modes_a(al, glass, pattern, 40, F64_ONE); }
+    if (garjan_is_err(specs) == 1) { return specs; }
+    mix_word(vec_len(specs));
+    if (al == 0) { b = modal_bank_new(specs, SR); } else { b = modal_bank_new_a(al, specs, SR); }
+    if (garjan_is_err(b) == 1) { return b; }
+    return mix_bank(b);
+}
+# case_exciter(al, type) -- an exciter, triggered and run to its end.
+fn case_exciter(al, type) {
+    hash = 0xCBF29CE484222325;
+    var e = 0;
+    if (al == 0) { e = exciter_new(type, 64, F64_HALF); } else { e = exciter_new_a(al, type, 64, F64_HALF); }
+    if (garjan_is_err(e) == 1) { return e; }
+    exciter_trigger(e);
+    for (var i = 0; i < 70; i = i + 1) { mix_word(exciter_next_sample(e)); }
+    return 0;
+}
+# case_presets(al, n) -- a preset or another small object, by number.
+fn case_presets(al, n) {
+    hash = 0xCBF29CE484222325;
+    var p = 0;
+    var words = 3;
+    if (al == 0) {
+        if (n == 0) { p = terrain_noise_config(TERRAIN_SNOW); words = 5; }
+        if (n == 1) { p = movement_config(MOVEMENT_RUN); }
+        if (n == 2) { p = aero_whoosh_config(WHOOSH_THROW); }
+        if (n == 3) { p = aero_whistle_config(WHISTLE_WIRE); }
+        if (n == 4) { p = aero_cloth_config(CLOTH_SAIL); }
+        if (n == 5) { p = creature_insect_config(INSECT_CRICKET_CHIRP); words = 4; }
+        if (n == 6) { p = creature_bubble_config(BUBBLE_BOILING); words = 4; }
+        if (n == 7) { p = stone_size_config(STONE_LARGE); }
+        if (n == 8) { p = modal_modespec_new(1.5, 2.5, 3.5); }
+        if (n == 9) { p = voice_slot_new(); words = 4; }
+        if (n == 10) { p = rng_new(77); words = 2; }
+        if (n == 11) { p = garjan_dcblocker_new(SR); }
+    } else {
+        if (n == 0) { p = terrain_noise_config_a(al, TERRAIN_SNOW); words = 5; }
+        if (n == 1) { p = movement_config_a(al, MOVEMENT_RUN); }
+        if (n == 2) { p = aero_whoosh_config_a(al, WHOOSH_THROW); }
+        if (n == 3) { p = aero_whistle_config_a(al, WHISTLE_WIRE); }
+        if (n == 4) { p = aero_cloth_config_a(al, CLOTH_SAIL); }
+        if (n == 5) { p = creature_insect_config_a(al, INSECT_CRICKET_CHIRP); words = 4; }
+        if (n == 6) { p = creature_bubble_config_a(al, BUBBLE_BOILING); words = 4; }
+        if (n == 7) { p = stone_size_config_a(al, STONE_LARGE); }
+        if (n == 8) { p = modal_modespec_new_a(al, 1.5, 2.5, 3.5); }
+        if (n == 9) { p = voice_slot_new_a(al); words = 4; }
+        if (n == 10) { p = rng_new_a(al, 77); words = 2; }
+        if (n == 11) { p = garjan_dcblocker_new_a(al, SR); }
+    }
+    if (garjan_is_err(p) == 1) { return p; }
+    return mix_part(p, words);
+}
+# case_pool(al, n) -- a voice pool that is asked for more than it has.
+fn case_pool(al, n) {
+    hash = 0xCBF29CE484222325;
+    var p = 0;
+    if (al == 0) { p = voice_pool_new(n, STEAL_OLDEST); } else { p = voice_pool_new_a(al, n, STEAL_OLDEST); }
+    if (garjan_is_err(p) == 1) { return p; }
+    for (var i = 0; i < n + 3; i = i + 1) { mix_word(voice_pool_allocate(p, i % 5, i)); }
+    return 0;
+}
+# case_vecs(al, n) -- n zeros, and an output buffer that grows by one.
+fn case_vecs(al, n) {
+    hash = 0xCBF29CE484222325;
+    var z = 0;
+    var b = 0;
+    if (al == 0) { z = garjan_vec_zeros(n); } else { z = garjan_vec_zeros_a(al, n); }
+    if (garjan_is_err(z) == 1) { return z; }
+    mix_vec(z);
+    if (al == 0) { b = garjan_synth_buffer(SR, garjan_frac(1, 100)); }
+    else { b = garjan_synth_buffer_a(al, SR, garjan_frac(1, 100)); }
+    if (garjan_is_err(b) == 1) { return b; }
+    mix_vec(b);
+    var pushed = 0;
+    if (al == 0) { pushed = garjan_vec_push(b, 5); } else { pushed = garjan_vec_push_a(al, b, 5); }
+    if (garjan_is_err(pushed) == 1) { return pushed; }
+    if (vec_get(b, vec_len(b) - 1) != 5) { return 1; }
+    return mix_vec(b);
+}
+test_group("what they are made of");
+for (var k = MATERIAL_METAL; k <= MATERIAL_CERAMIC; k = k + 1) { held("a material", &case_material, k); }
+for (var k = MODE_PATTERN_HARMONIC; k <= MODE_PATTERN_DAMPED; k = k + 1) { held("forty modes", &case_modes, k); }
+for (var k = EXCITATION_IMPULSE; k <= EXCITATION_HALF_SINE; k = k + 1) { held("an exciter", &case_exciter, k); }
+for (var k = 0; k < 12; k = k + 1) { held("a small one", &case_presets, k); }
+held("forty voices", &case_pool, 40);
+held("zeros and a buffer", &case_vecs, 100);
+held("no zeros and a buffer", &case_vecs, 0);
+
+test_group("what is refused for its arguments takes no memory");
+al = al_open(0 - 1);
+assert_eq(rain_new_a(al, 4, SR), GARJAN_ERR_INVALID_PARAMETER, "rain there is not");
+assert_eq(thunder_new_a(al, HZ, NAN), GARJAN_ERR_INVALID_PARAMETER, "thunder at a NaN rate");
+assert_eq(footstep_new_a(al, 8, 0, SR), GARJAN_ERR_INVALID_PARAMETER, "a terrain there is not");
+assert_eq(impact_new_interaction_a(al, 10, 0, SR), GARJAN_ERR_INVALID_PARAMETER, "a striker there is not");
+assert_eq(garjan_vec_zeros_a(al, 0 - 1), GARJAN_ERR_INVALID_PARAMETER, "fewer zeros than none");
+assert_eq(garjan_synth_buffer_a(al, SR, 0), garjan_synth_buffer(SR, 0), "a sound of no length");
+assert_eq(al_asked, 0, "none of them asked for memory");
+
+# ================================================================
+test_group("a synth that was loaded renders from the global heap, as before");
+# loaded(...) -- one kind of tests/kinds.cyr: made, written, loaded, and rendered by both.
+fn loaded(name, make, dump, load, synth) {
+    if (synth == 0) { return 0; }    # not a synth
+    var o = fncall0(make);
+    var sb = str_builder_new();
+    assert_eq(fncall2(dump, o, sb), GARJAN_OK, name);
+    var back = fncall1(load, str_data(str_builder_build(sb)));
+    assert(garjan_is_err(back) == 0, "loads");
+    al_open(0 - 1);
+    var made = fncall2(synth, o, garjan_frac(5, 100));
+    var again = fncall2(synth, back, garjan_frac(5, 100));
+    assert(garjan_is_err(made) == 0 && garjan_is_err(again) == 0, "renders");
+    assert_eq(vecs_off(made, again), 0, "the same");
+    return 0;
+}
+each_kind(&loaded);
+assert_eq(Rain_al(rain_new(RAIN_INTENSITY_HEAVY, SR)), default_alloc(), "where one from rain_new has it");
+
+# ================================================================
+test_group("beside threads: every synth, over and over in one arena");
+# alloc_push leads alloc() into an arena, and refuses for good from the first thread on. The
+# forms with `_a` don't need it.
+# What the thread does.
+fn worker(arg) { return 0; }
+var arena = arena_allocator(0x400000);
+assert_eq(alloc_push(arena), 0, "without threads alloc() can be led into an arena");
+alloc_pop();
+var thread = thread_create(&worker, 0);
+assert(thread != 0, "a thread starts");
+thread_join(thread);
+assert_eq(alloc_push(arena), 0 - 1, "and now it can't any more");
+var failed = 0;
+var kinds = 0;
+# Ten of one synth in the arena, beside one that stays on the heap.
+fn again(name, make, play, synthesize, types) {
+    MAKE = make; PLAY = play; SYNTH = synthesize;
+    run(0, types - 1);
+    var want = hash;
+    var used = alloc_used();
+    for (var i = 0; i < 10; i = i + 1) {
+        if (run(arena, types - 1) != 0) { failed = failed + 1; }
+        if (hash != want) { failed = failed + 1; }
+        reset_via(arena);
+    }
+    kinds = kinds + 1;
+    assert_eq(alloc_used() - used, 0, name);
+    return 0;
+}
+each_synth(&again);
+assert_eq(kinds, 27, "all of them");
+assert_eq(failed, 0, "build and sound the same");
+
+var exit_code = assert_summary();
+syscall(SYS_EXIT, exit_code);

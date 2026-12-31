@@ -60,6 +60,7 @@ struct Friction {
     modal_bank;
     noise_gen;
     shape_filter;
+    al;    # the Allocator all of it comes from
 }
 
 # Bandpass shape-filter center frequency for a friction type (Rust match).
@@ -74,32 +75,33 @@ fn friction_filter_freq(friction_type) {
 # and sample_rate. Shared by friction_new and friction_from_json_str. Returns
 # GARJAN_OK, or a negative code if a component constructor rejects its params.
 fn friction_build_naad(self) {
+    var al = Friction_al(self);
     var sr = Friction_sample_rate(self);
     var surface = Friction_surface(self);
     var friction_type = Friction_friction_type(self);
 
     # Modal bank: generate_modes(props, pattern, mode_count.min(6), damping).
-    var props = material_properties(surface);
+    var props = material_properties_a(al, surface);
     if (garjan_is_err(props) == 1) { return props; }
-    var mode_cfg = material_mode_config(surface);
+    var mode_cfg = material_mode_config_a(al, surface);
     if (garjan_is_err(mode_cfg) == 1) { return mode_cfg; }
     var count = MaterialModeConfig_mode_count(mode_cfg);
     if (count > 6) { count = 6; }
-    var specs = generate_modes(props, MaterialModeConfig_pattern(mode_cfg), count,
+    var specs = generate_modes_a(al, props, MaterialModeConfig_pattern(mode_cfg), count,
       MaterialModeConfig_damping_factor(mode_cfg));
     if (garjan_is_err(specs) == 1) { return specs; }
-    var bank = modal_bank_new(specs, sr);
+    var bank = modal_bank_new_a(al, specs, sr);
     if (garjan_is_err(bank) == 1) { return bank; }
     Friction_set_modal_bank(self, bank);
 
     # Bandpass shape filter (naad), q = 1.5.
     var filter_freq = friction_filter_freq(friction_type);
-    var sf = filter_biquad_new(NAAD_FILTER_BANDPASS, sr, filter_freq, f64_div(f64_from(15), f64_from(10)));
+    var sf = _garjan_biquad_new_a(al, NAAD_FILTER_BANDPASS, sr, filter_freq, f64_div(f64_from(15), f64_from(10)));
     if (garjan_is_err(sf) == 1) { return garjan_map_naad_error(sf); }
     Friction_set_shape_filter(self, sf);
 
     # White noise generator seeded 7777 (matches Rust).
-    var ga_ng1 = garjan_noise_new(NOISE_WHITE, 7777);
+    var ga_ng1 = garjan_noise_new_a(al, NOISE_WHITE, 7777);
     if (garjan_is_err(ga_ng1) == 1) { return ga_ng1; }
     Friction_set_noise_gen(self, ga_ng1);
     return GARJAN_OK;
@@ -108,6 +110,13 @@ fn friction_build_naad(self) {
 # Creates a new friction synthesizer. Returns a pointer or a negative code.
 #must_use
 fn friction_new(friction_type, surface, sample_rate) {
+    return friction_new_a(default_alloc(), friction_type, surface, sample_rate);
+}
+
+# friction_new_a -- the same synth, out of the Allocator `al`, which also gives what it asks for
+# later (ADR-0018).
+#must_use
+fn friction_new_a(al, friction_type, surface, sample_rate) {
     if (garjan_enum_invalid(friction_type, FRICTION_GRIND) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     if (garjan_enum_invalid(surface, MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var e = garjan_validate_sample_rate(sample_rate);
@@ -132,8 +141,9 @@ fn friction_new(friction_type, surface, sample_rate) {
         noise_mix = F64_HALF;                                    # 0.5
     }
 
-    var self = garjan_alloc(sizeof(Friction));
+    var self = garjan_alloc_a(al, sizeof(Friction));
     if (garjan_is_err(self) == 1) { return self; }
+    Friction_set_al(self, al);
     Friction_set_friction_type(self, friction_type);
     Friction_set_surface(self, surface);
     Friction_set_sample_rate(self, sample_rate);
@@ -144,10 +154,10 @@ fn friction_new(friction_type, surface, sample_rate) {
     Friction_set_noise_mix(self, noise_mix);
     Friction_set_velocity(self, 0);
     Friction_set_pressure(self, F64_HALF);
-    var ga_rng1 = rng_new(7777);
+    var ga_rng1 = rng_new_a(al, 7777);
     if (garjan_is_err(ga_rng1) == 1) { return ga_rng1; }
     Friction_set_rng(self, ga_rng1);
-    var ga_dcb2 = garjan_dcblocker_new(sample_rate);
+    var ga_dcb2 = garjan_dcblocker_new_a(al, sample_rate);
     if (garjan_is_err(ga_dcb2) == 1) { return ga_dcb2; }
     Friction_set_dc_blocker(self, ga_dcb2);
 
@@ -238,7 +248,7 @@ fn friction_process_block(self, output) {
 # the vec pointer, or a negative code on invalid duration.
 #must_use
 fn friction_synthesize(self, duration) {
-    var output = garjan_synth_buffer(Friction_sample_rate(self), duration);
+    var output = garjan_synth_buffer_a(Friction_al(self), Friction_sample_rate(self), duration);
     if (garjan_is_err(output) == 1) { return output; }
     friction_process_block(self, output);
     return output;
@@ -303,6 +313,7 @@ fn friction_from_json_str(json) {
     if (garjan_enum_invalid(FrictionParams_surface(p), MATERIAL_CERAMIC) == 1) { return GARJAN_ERR_INVALID_PARAMETER; }
     var self = garjan_alloc(sizeof(Friction));
     if (garjan_is_err(self) == 1) { return self; }
+    Friction_set_al(self, default_alloc());
     Friction_set_friction_type(self, FrictionParams_friction_type(p));
     Friction_set_surface(self, FrictionParams_surface(p));
     Friction_set_sample_rate(self, FrictionParams_sample_rate(p));
