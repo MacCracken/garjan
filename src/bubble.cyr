@@ -169,7 +169,7 @@ fn bubble_process_block(self, output) {
                 var j = 0;
                 while (j < span) {
                     var t = f64_div(f64_from(j), sr);
-                    var env = f64_exp(f64_div(f64_neg(t), decay_div));
+                    var env = garjan_env_exp(f64_div(f64_neg(t), decay_div));
                     # Resonant tone.
                     var tone = f64_mul(f64_mul(f64_sin(f64_mul(omega, f64_from(j))), env), amp);
                     # Pop noise at onset (first pop_len samples).

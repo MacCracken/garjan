@@ -267,7 +267,7 @@ fn precipitation_process_block(self, output) {
                 var j = 0;
                 while (j < span) {
                     var t = f64_div(f64_from(j), f64_from(this_decay));
-                    var env = f64_exp(f64_mul(f64_neg(f64_from(5)), t));
+                    var env = garjan_env_exp(f64_mul(f64_neg(f64_from(5)), t));
                     var noise = precipitation_generate_noise(self);
                     var sample = 0;
                     if (bank != 0) {

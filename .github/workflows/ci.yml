@@ -44,6 +44,11 @@ jobs:
           mkdir -p build
           cyrius build src/main.cyr build/${{ github.event.repository.name }}
 
+      - name: Same bits on every target
+        # f64_exp and the like are x87 on x86_64 and software elsewhere, and differ in
+        # the last bit now and then (ADR-0017). No suite can see a new call in general.
+        run: ./scripts/target-bits-check.sh
+
       - name: Test
         # v5.6.28: bare `cyrius test` picks up the [build].test entry
         # AND auto-discovers tests/*.tcyr — avoids the previous

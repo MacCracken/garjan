@@ -223,7 +223,7 @@ fn underwater_process_block(self, output) {
                 var j = 0;
                 while (j < span) {
                     var t = f64_div(f64_from(j), sr);
-                    var env = f64_exp(f64_div(f64_neg(t), decay_div));
+                    var env = garjan_env_exp(f64_div(f64_neg(t), decay_div));
                     var contrib = f64_mul(f64_mul(f64_sin(f64_mul(omega, f64_from(j))), env), amp);
                     vec_set(output, idx + j, f64_add(vec_get(output, idx + j), contrib));
                     j = j + 1;

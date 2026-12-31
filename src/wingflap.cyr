@@ -202,7 +202,7 @@ fn wingflap_process_block(self, output) {
             if (f64_lt(t, attack) == 1) {
                 env = f64_div(t, attack);
             } else {
-                env = f64_exp(f64_mul(neg4, f64_sub(t, attack)));
+                env = garjan_env_exp(f64_mul(neg4, f64_sub(t, attack)));
             }
             var noise = wingflap_generate_noise(self);
             sample = f64_mul(f64_mul(f64_mul(noise, env), amplitude), intensity);

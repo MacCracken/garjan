@@ -5,7 +5,7 @@
 
 ## Version
 
-**2.9.0** (2026-12-25). Per-release detail is in the
+**2.9.1** (2026-12-31). Per-release detail is in the
 [CHANGELOG](../../CHANGELOG.md); this file is current state only.
 
 The 2.x line so far: the Rust→Cyrius port (2.0.0), a toolchain and dependency
@@ -19,7 +19,9 @@ items that waited on dhvani's pins, the Rust tests the port had dropped, the new
 hisab and goonj, and the standalone `ModalBank` and `Exciter` codecs. 2.9.0 moves to
 cyrius 6.7.24, makes running out of memory an error code from every function garjan writes,
 stops an impact from allocating while it plays, gives the ten small types that had only
-derived codecs their own, and closes the two issues badal's bridge study filed. The derived
+derived codecs their own, and closes the two issues badal's bridge study filed. 2.9.1 gives
+every target the same bits, which kiran asked for
+([ADR-0017](../adr/0017-the-same-bits-on-every-target.md)). The derived
 codecs under a struct's own name are the exception to the first, see
 [`threat-model.md`](threat-model.md#failure-modes).
 
@@ -39,17 +41,18 @@ codecs under a struct's own name are the exception to the first, see
   synthesizers (fire, weather=thunder/rain/wind, water, precipitation, bubble,
   impact, footstep, friction, creak, rolling, foliage, whoosh, whistle, cloth,
   insect, wingflap, underwater, surf, texture) + bridge, builder and soorat (visualization
-  data). Entry `src/main.cyr`; distlib bundle `dist/garjan.cyr`, 10,815 lines.
+  data). Entry `src/main.cyr`; distlib bundle `dist/garjan.cyr`, 10,828 lines.
 
 ## Tests
 
-- **37 suites** in `tests/*.tcyr`, **2,534 assertions, all green**.
+- **38 suites** in `tests/*.tcyr`, **2,553 assertions, all green**.
   `tests/garjan.tcyr` is the cross-module integration suite (512 of those),
   ported from `rust-old/tests/integration.rs`. `tests/soorat.tcyr` (90) ports
   `integration/soorat.rs`'s ten tests and pins the port's own choices.
   `tests/naad_failure.tcyr` replaces naad's `noise_new` for its whole binary, so it is a
   suite of its own. `tests/allocation.tcyr` (757) and `tests/documents.tcyr` (418) hold
-  every kind of object to one rule, over the makers in `tests/kinds.cyr`. Covers parity
+  every kind of object to one rule, over the makers in `tests/kinds.cyr`.
+  `tests/portable_bits.tcyr` (19) holds eleven sounds to the same bits on every target. Covers parity
   (incl. bit-exact PCG32), synthesis finiteness, energy and audibility of every enum
   variant, and serde roundtrips. `cyrius test` runs them; each also builds standalone.
 - Cleanliness: `cyrius audit` exits 0 (fmt, lint, docs and tests all clean; CI
@@ -100,7 +103,7 @@ These tags are what the dependencies themselves pin, so the flattened graph is
 consistent: naad 2.3.6 → hisab 3.6.0 + goonj 2.4.0; goonj 2.4.0 → hisab 3.6.0; all three
 pin cyrius 6.7.24. `lib/` is 41 files: 38 byte-identical to the 6.7.24 snapshot, plus the
 naad, hisab and goonj bundles byte-identical to their tags.
-Symbol-collision audit: garjan's 578 top-level names (fn, var, const, struct) intersect
+Symbol-collision audit: garjan's 579 top-level names (fn, var, const, struct) intersect
 every vendored file at zero, and dhvani's whole closure too: its 72 other vendored files
 and its own source. The one collision found there, prani's `struct DcBlocker`, was fixed at
 2.7.0 by renaming garjan's to `GarjanDcBlocker`. Re-run both on any dep bump, since Cyrius

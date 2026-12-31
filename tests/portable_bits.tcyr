@@ -1,0 +1,96 @@
+# portable_bits.tcyr -- the same bits on every target, for all that goes through exp.
+#
+# `f64_exp` is an x87 instruction on x86_64 and software elsewhere. Both are within 1 ulp and
+# they differ now and then, so through 2.9.0 a rain had other last bits on aarch64. ADR-0017.
+
+include "dist/garjan.cyr"
+
+alloc_init();
+sakshi_set_level(SK_ERROR);
+
+# n / d as an f64.
+fn pb_fraction(n, d) { return f64_div(f64_from(n), f64_from(d)); }
+
+# ================================================================
+# Expected values calculated outside garjan, exp to 80 decimal digits and rounded once. At a
+# quarter of the sample rate a mode turns by pi/2 a sample, whose sine is 1, so the imaginary
+# coefficient is the radius itself. "x87" marks a row x86_64 had wrong, "arm" one that aarch64
+# had wrong, "both" one that both had.
+test_group("a mode's radius, exp(-6.908 / (decay * rate))");
+# The radius of the one mode of a bank, with this decay in ms.
+fn pb_radius(decay_ms, rate) {
+    var specs = vec_new();
+    vec_push(specs, modal_modespec_new(pb_fraction(rate, 4), F64_ONE, pb_fraction(decay_ms, 1000)));
+    return vec_get(ModalBank_coeff_im(modal_bank_new(specs, f64_from(rate))), 0);
+}
+assert_eq(pb_radius(2761, 22050), 0x3FEFFF120D3C81AD, "2.761 s at 22,050 Hz (x87)");
+assert_eq(pb_radius(154, 22050), 0x3FEFEF5A0585AD97, "0.154 s at 22,050 Hz (arm)");
+assert_eq(pb_radius(725, 11025), 0x3FEFF8EC55AB7189, "0.725 s at 11,025 Hz (arm)");
+assert_eq(pb_radius(966, 48000), 0x3FEFFEC795D34105, "0.966 s at 48,000 Hz (both)");
+
+# ================================================================
+# The envelopes' exp is the software one on every target. It is right here, where x87 is not.
+test_group("the envelopes' exp");
+assert_eq(garjan_env_exp(f64_neg(pb_fraction(5995, 1000))), 0x3F646860742C48E9, "exp(-5.995)");
+assert_eq(garjan_env_exp(f64_neg(pb_fraction(9751, 1000))), 0x3F0E885B67E32BAB, "exp(-9.751)");
+assert_eq(garjan_env_exp(f64_neg(pb_fraction(9996, 1000))), 0x3F07E5E5EC69FF37, "exp(-9.996)");
+assert_eq(garjan_env_exp(f64_neg(pb_fraction(11085, 1000))), 0x3EF015FE119C1D40, "exp(-11.085)");
+
+# ================================================================
+# One number for the raw bits of two seconds of each synth that calls exp for every sample. It
+# comes from garjan itself. What it says is that every target gives the same: on 2.9.0 each of
+# them is another number on x86_64. A change that moves a sound moves its number: take the new
+# one from the failure, and see that x86_64 and aarch64 (`cyrius test --aarch64`) agree on it.
+test_group("two seconds of each synth, the same number on every target");
+var PB_RATE = f64_from(44100);
+var PB_BLOCK = vec_new();
+var pb_i = 0;
+while (pb_i < 1024) { vec_push(PB_BLOCK, 0); pb_i = pb_i + 1; }
+
+# Plays 100 blocks of `synth` and holds their hash to `want`.
+fn pb_same(name, process, synth, want) {
+    if (garjan_is_err(synth) == 1) { return assert_eq(synth, want, name); }
+    var h = 0;
+    var k = 0;
+    while (k < 100) {
+        fncall2(process, synth, PB_BLOCK);
+        var i = 0;
+        while (i < 1024) {
+            h = h * 1000003 + vec_get(PB_BLOCK, i);
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return assert_eq(h, want, name);
+}
+# A sail in a wind of 12 m/s.
+fn pb_sail() {
+    var c = cloth_new(CLOTH_SAIL, PB_RATE);
+    cloth_set_wind_speed(c, f64_from(12));
+    return c;
+}
+pb_same("torrential rain", &rain_process_block, rain_new(RAIN_INTENSITY_TORRENTIAL, PB_RATE),
+  0xFF57B17E56B151CD);
+pb_same("thunder 10 m away", &thunder_process_block, thunder_new(f64_from(10), PB_RATE),
+  0x87DD496EA0EB8CAD);
+pb_same("a splash", &water_process_block, water_new(WATER_SPLASH, F64_HALF, PB_RATE),
+  0xE148F3FA085A2EA6);
+pb_same("a drip", &water_process_block, water_new(WATER_DRIP, F64_HALF, PB_RATE),
+  0xB2D9F3C3FAE64B45);
+pb_same("pouring", &bubble_process_block, bubble_new(BUBBLE_POURING, PB_RATE),
+  0xDC96936B96DBC42C);
+pb_same("shallow water", &underwater_process_block, underwater_new(UNDERWATER_DEPTH_SHALLOW, PB_RATE),
+  0x736D0EB128BFC410);
+pb_same("a sail", &cloth_process_block, pb_sail(),
+  0xB3DBD2B1F98D5A19);
+pb_same("large hail on metal", &precipitation_process_block,
+  precipitation_new(PRECIP_HAIL, STONE_LARGE, TERRAIN_METAL, PB_RATE), 0x13EDFFDACF5B7616);
+pb_same("running on sand", &footstep_process_block, footstep_new(TERRAIN_SAND, MOVEMENT_RUN, PB_RATE),
+  0xC80BD8D3FC1E1EBC);
+pb_same("a bird", &wingflap_process_block, wingflap_new(BIRD_SIZE_MEDIUM, PB_RATE),
+  0x042FAE65545D43FA);
+pb_same("surf in a storm", &surf_process_block, surf_new(SURF_STORM, PB_RATE),
+  0x7AA49687C48C5A5C);
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

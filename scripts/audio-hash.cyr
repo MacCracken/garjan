@@ -21,13 +21,11 @@
 # which would make the oracle vacuously "pass".
 #
 # NOTE the hashes are not committed as golden values. They pin a specific
-# toolchain + dep set on one architecture. aarch64 and x86_64 do not agree: at
-# 2.9.0 thunder, rain, bubble and wingflap hash differently, because f64_exp is
-# lib/math.cyr's polyfill on aarch64 and an x87 sequence on x86_64, and the two
-# round some results differently. Nor does a toolchain that moves nothing on one
-# leave the other alone: cyrius 6.7.21 moved seven hashes on aarch64 and none on
-# x86_64. Build with --aarch64 and run under qemu-aarch64 for that side. Capture
-# a fresh baseline immediately before each change instead.
+# toolchain + dep set. Since 2.9.1 all 21 are the same on x86_64 and aarch64
+# (ADR-0017). Through 2.9.0 thunder, rain, bubble and wingflap were not, because
+# f64_exp is an x87 sequence on x86_64 and software elsewhere. Build with --aarch64
+# and run under qemu-aarch64 to compare, and capture a fresh baseline immediately
+# before each change.
 
 include "dist/garjan.cyr"
 

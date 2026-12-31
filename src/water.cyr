@@ -186,7 +186,7 @@ fn water_process_drip(self, output) {
         var abs_pos = base + i;
         if (abs_pos < drip_len) {
             var t = f64_div(f64_from(abs_pos), sr);
-            var env = f64_exp(f64_mul(f64_neg(f64_from(30)), t));
+            var env = garjan_env_exp(f64_mul(f64_neg(f64_from(30)), t));
             var s = f64_mul(f64_mul(f64_sin(f64_mul(omega, f64_from(abs_pos))), env), Water_intensity(self));
             vec_set(output, i, s);
         } else {
@@ -210,7 +210,7 @@ fn water_process_splash(self, output) {
     while (i < num) {
         var abs_pos = base + i;
         var t = f64_div(f64_from(abs_pos), sr);
-        var env = f64_exp(f64_mul(f64_neg(f64_from(8)), t));
+        var env = garjan_env_exp(f64_mul(f64_neg(f64_from(8)), t));
         var noise = noise_next_sample(noise_gen);
         vec_set(output, i, f64_mul(f64_mul(filter_biquad_process_sample(shape_filter, noise), amp), env));
         i = i + 1;

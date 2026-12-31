@@ -245,7 +245,7 @@ fn footstep_process_block(self, output) {
         var noise_env = 0;
         if (cur_since < window) {
             var t = f64_div(f64_from(cur_since), window_f);
-            noise_env = f64_exp(f64_mul(neg5, t));
+            noise_env = garjan_env_exp(f64_mul(neg5, t));
         }
         var noise = f64_mul(f64_mul(footstep_generate_noise(self), noise_env), step_force);
 

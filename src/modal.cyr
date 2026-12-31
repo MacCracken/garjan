@@ -134,7 +134,7 @@ fn modal_bank_new(specs, sample_rate) {
                 if (f64_gt(dec, 0) == 1) {
                     var omega = f64_div(f64_mul(F64_TAU, freq), sample_rate);
                     var d = f64_max(dec, decay_floor);
-                    var radius = f64_clamp(f64_exp(f64_div(neg6908, f64_mul(d, sample_rate))), 0, radius_cap);
+                    var radius = f64_clamp(ganita_f64_exp_cr(f64_div(neg6908, f64_mul(d, sample_rate))), 0, radius_cap);
                     vec_push(coeff_re, f64_mul(radius, f64_cos(omega)));
                     vec_push(coeff_im, f64_mul(radius, f64_sin(omega)));
                     vec_push(amplitude, ModeSpec_amplitude(spec));

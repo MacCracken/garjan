@@ -124,7 +124,7 @@ fn rng_poisson(self, rate) {
     # NaN survives the clamp and nothing is less than NaN, so the loop below would never
     # exit. A JSON null restores as NaN, and infinity times zero makes one. See ADR-0009.
     if (garjan_is_finite(r) == 0) { return 0; }
-    var l = f64_exp(f64_neg(r));
+    var l = ganita_f64_exp_cr(f64_neg(r));
     var k = 0;
     var p = F64_ONE;
     while (1 == 1) {

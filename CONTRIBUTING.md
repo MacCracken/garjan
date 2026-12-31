@@ -31,7 +31,7 @@ frozen at [`rust-old/`](rust-old/) as the parity oracle. There is no cargo here.
 cyrius deps                              # resolve + vendor dependencies
 cyrius distlib                           # REGENERATE dist/ -- see the trap below
 cyrius build src/main.cyr build/garjan   # must be WARNING-clean, not just OK
-cyrius test                              # 37 suites
+cyrius test                              # 38 suites
 cyrius fuzz
 cyrius audit                             # fmt / lint / docs / tests / bench
 ```
@@ -77,8 +77,9 @@ Three traps that have each bitten this project:
 
 ## Changing DSP or Optimizing
 
-**The test suite does not verify sample values** — it asserts finiteness,
-energy and serde round-trips. An optimization can pass all 37 suites while
+**The test suite hardly verifies sample values** — it asserts finiteness,
+energy and serde round-trips, and the exact bits of eleven renders
+(`tests/portable_bits.tcyr`). An optimization can pass all 38 suites while
 silently changing the audio. Use the bit-exactness oracle:
 
 ```sh
@@ -90,6 +91,10 @@ cyrius build scripts/audio-hash.cyr build/audio-hash && ./build/audio-hash > bef
 Hoisting loop-invariants is bit-exact. **Reassociating floating-point
 arithmetic is not.** And do not hoist constants for speed — cycc already folds
 them; hoist accessor reads instead.
+
+Do not call `f64_exp`, `f64_ln` or `f64_atan`: their last bit depends on the target. An
+envelope takes `garjan_env_exp`, and what is worked out once a `ganita_f64_*_cr`
+(ADR-0017). `scripts/target-bits-check.sh` fails otherwise, in CI too.
 
 ## Adding a New Synthesizer
 

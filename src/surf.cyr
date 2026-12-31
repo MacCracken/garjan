@@ -246,7 +246,7 @@ fn surf_process_block(self, output) {
         var wash_env = 0;
         if (f64_gt(p, p45) == 1) {
             var wt = f64_div(f64_sub(p, p45), p55);
-            wash_env = f64_exp(f64_mul(neg_three, wt));
+            wash_env = garjan_env_exp(f64_mul(neg_three, wt));
         }
 
         # Noise layers (naad backend). rumble scaled by *0.5 extra.

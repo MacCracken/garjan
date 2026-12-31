@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.1] - 2026-12-31 - The same bits on every target
+
+A sound has the same bits on x86_64, Windows and aarch64. **On x86_64 the last digits of some
+samples move for it**, on aarch64 none did in 85 renders. That closes the issue kiran filed. No
+name goes, no signature changes, and no pin moves: cyrius 6.7.24, naad 2.3.6, hisab 3.6.0 and
+goonj 2.4.0, with cyrius 6.7.23 as a consumer's floor.
+
+### Changed
+
+- **`f64_exp` is gone from garjan** ([ADR-0017](docs/adr/0017-the-same-bits-on-every-target.md),
+  [issue](docs/development/issues/archived/2026-12-30-the-same-bits-on-arm.md)). It is an x87
+  instruction on x86_64 and software elsewhere, and the two differ now and then in the last bit.
+  The 12 envelopes take `garjan_env_exp`, which is that software on every target. A mode's radius
+  and a Poisson count's limit, worked out once, take ganita's correctly rounded
+  `ganita_f64_exp_cr`.
+- **What moved.** Every type of every synth, 85 renders of 2.3 to 9.3 seconds at 44.1 kHz,
+  9,932,800 samples:
+
+  | | 2.9.0 | 2.9.1 |
+  |---|---:|---:|
+  | samples that differ between x86_64 and aarch64 | 161,581, in 35 renders | 0 |
+  | between x86_64 and Windows | not compared | 0 |
+
+  | From 2.9.0 to 2.9.1 | samples that move | the largest move, as a part of its render's peak |
+  |---|---:|---:|
+  | x86_64 | 161,581 | 6.8e-16 |
+  | aarch64 | 0 | |
+
+  They are rain, thunder, drip, splash, bubbles, shallow water, cloth, hail, snow, rain on a
+  surface, most footsteps, wing flaps and surf. The largest move in samples is 6.2e-15, in a hail
+  whose peak is 9.1. Of the 21 hashes of `scripts/audio-hash.cyr`, thunder, rain, bubble and
+  wingflap change on x86_64, and all 21 equal aarch64's.
+  - A document saved after such a render can hold a state that moved with it.
+  - A sound can move on aarch64 too, where the old exp missed a mode's radius: 4 of 11,920 decay
+    times and rates tried do.
+
+### Added
+
+- `garjan_env_exp(x)`, e^x for an envelope.
+- `tests/portable_bits.tcyr`, 19 assertions: a mode's radius and an envelope's exp against values
+  calculated outside garjan, and two seconds of eleven sounds, each held to one number that every
+  target has to give. With 2.9.0's calls put back, 17 fail on x86_64 and 3 on aarch64.
+- `scripts/target-bits-check.sh`, which CI runs: it fails when `src/` calls a builtin whose bits
+  depend on the target.
+
+### Performance
+
+- **Rain, thunder and a splash take fewer cycles, and nothing measurably more.** Cycles a sample
+  on x86_64, a Ryzen 7 5800H busy with other work (load 20 to 26), least of 9 to 25 alternated
+  runs. The spread between two measurements of one row was up to 30%, so read a difference below
+  10% as none:
+
+  | | 2.9.0 | 2.9.1 |
+  |---|---:|---:|
+  | torrential rain | 292 | 248 |
+  | thunder, 10 m away | 412 | 371 |
+  | splash | 334 | 288 |
+  | pouring | 146 | 138 |
+  | sail | 94 | 100 |
+  | wing flap | 151 | 136 |
+  | surf in a storm | 744 | 718 |
+  | small hail on metal | 245 | 235 |
+
+### Verified
+
+- 38 suites, 2,553 assertions, on x86_64 and on aarch64 under qemu, and
+  `tests/portable_bits.tcyr` on Windows under wine. `cyrius fuzz` and `cyrius audit` pass, and the
+  build prints no warning.
+
 ## [2.9.0] - 2026-12-25 - Out of memory is an answer
 
 cyrius **6.7.24**, with naad 2.3.6, hisab 3.6.0 and goonj 2.4.0. Running out of memory is

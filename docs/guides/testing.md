@@ -6,7 +6,7 @@ garjan is a Cyrius project. There is no cargo — `cyrius test` auto-discovers
 ## Running Tests
 
 ```sh
-cyrius test                      # all 37 suites
+cyrius test                      # all 38 suites
 cyrius test tests/fire.tcyr      # one suite
 cyrius fuzz                      # tests/garjan.fcyr, under a minute
 cyrius bench tests/garjan.bcyr   # 26 benchmarks
@@ -47,7 +47,13 @@ cyrius audit                     # fmt / lint / docs / tests / bench
   test, including the check that every enum variant makes sound and not just finite
   samples.
 
-Total: **2,534 assertions** in 37 suites.
+- **`tests/portable_bits.tcyr`** holds garjan to the same bits on every target (ADR-0017): a
+  mode's radius and an envelope's exp to values calculated outside garjan, and two seconds of
+  eleven sounds to one number each, which x86_64, Windows and aarch64 all have to give. Run it
+  with `cyrius test --aarch64` too, which needs qemu. When a sound is meant to change, its
+  number changes: take the new one from the failure and check that the targets agree.
+
+Total: **2,553 assertions** in 38 suites.
 
 ## The fuzz harness
 

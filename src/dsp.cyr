@@ -229,6 +229,19 @@ fn garjan_map_naad_error(code) {
 }
 
 # ================================================================
+# garjan_env_exp -- e^x for an envelope, which works it out on every sample.
+#
+# Not f64_exp: that is an x87 instruction on x86_64 and this function elsewhere, and the
+# two differ now and then in the last bit. This one is f64 arithmetic on every target, so
+# a sound has the same bits on all of them, and it takes no longer. What is worked out
+# once, a mode's radius or a Poisson count's limit, takes ganita_f64_exp_cr, which is
+# exact to the last bit and 100 cycles slower. ADR-0017.
+# ================================================================
+#inline
+#must_use
+fn garjan_env_exp(x) { return _f64_exp_polyfill(x); }
+
+# ================================================================
 # naad component state transfer (2.5.0).
 #
 # `*_build_naad` rebuilds naad's components from the stored scalars, which

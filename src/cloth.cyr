@@ -209,7 +209,7 @@ fn cloth_process_block(self, output) {
                     if (f64_lt(t, attack_end) == 1) {
                         env = f64_div(t, attack_end);
                     } else {
-                        env = f64_exp(f64_mul(neg_five, f64_sub(t, attack_end)));
+                        env = garjan_env_exp(f64_mul(neg_five, f64_sub(t, attack_end)));
                     }
                     var noise = cloth_generate_noise(self);
                     var exc = f64_mul(noise, f64_mul(env, flap_amp));

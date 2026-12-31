@@ -153,7 +153,7 @@ fn rain_process_block(self, output) {
                 var j = 0;
                 while (j < span) {
                     var t = f64_div(f64_from(j), decay_samples_f);
-                    var env = f64_exp(f64_mul(neg_five, t));
+                    var env = garjan_env_exp(f64_mul(neg_five, t));
                     var dn = noise_next_sample(drop_noise);
                     var contrib = f64_mul(drop_amp, f64_mul(env, dn));
                     vec_set(output, idx + j, f64_add(vec_get(output, idx + j), contrib));
@@ -414,7 +414,7 @@ fn thunder_process_block(self, output) {
             var pos_after_delay = abs_pos - delay_samples;
             if (pos_after_delay < crack_len) {
                 var t_crack = f64_div(f64_from(pos_after_delay), crack_div_f);
-                var env_crack = f64_exp(f64_mul(neg_ten, t_crack));
+                var env_crack = garjan_env_exp(f64_mul(neg_ten, t_crack));
                 var cn = noise_next_sample(crack_noise);
                 var contrib_crack = f64_mul(f64_mul(f64_mul(amp, env_crack), cn), crack_gain);
                 # output[i] was just set to 0 above, so the read-back is a known
@@ -424,7 +424,7 @@ fn thunder_process_block(self, output) {
             } else {
                 var rumble_pos = pos_after_delay - crack_len;
                 var t_rumble = f64_div(f64_from(rumble_pos), rumble_scale);
-                var env_rumble = f64_exp(f64_mul(neg_two, t_rumble));
+                var env_rumble = garjan_env_exp(f64_mul(neg_two, t_rumble));
                 var rn = noise_next_sample(rumble_noise);
                 var filtered = filter_biquad_process_sample(rumble_filter, rn);
                 var contrib_rumble = f64_mul(f64_mul(f64_mul(amp, env_rumble), filtered),
