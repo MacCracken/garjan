@@ -1,0 +1,27 @@
+# Repro for 2027-01-01-rng-seed-is-also-tyches-name.md (joshua's port).
+#
+# A program that has tyche and garjan. tyche's rng_seed takes a seed, and garjan's a generator and a seed, so the
+# compiler refuses the program. The function here stands for tyche's, `dist/tyche.cyr`, which has it with this name
+# and this argument since 0.1.0 and has frozen it.
+#
+# From the garjan root, against the release's bundle:
+#
+#   cyrius build docs/development/issues/archived/repros/2027-01-01-rng-seed-is-also-tyches-name.cyr build/two-seeds
+#
+# It didn't build through 2.9.2. Since 2.9.3 it does, and the program ends with 0.
+
+# As in tyche.
+fn rng_seed(s): i64 { return s; }
+
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "dist/garjan.cyr"
+
+# The harness.
+fn main(): i64 {
+    alloc_init();
+    return rng_seed(0);
+}
+
+var r = main();
+sys_exit_group(r);

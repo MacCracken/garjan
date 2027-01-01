@@ -5,7 +5,7 @@
 
 ## Version
 
-**2.9.2** (2026-12-31). Per-release detail is in the
+**2.9.3** (2027-01-01). Per-release detail is in the
 [CHANGELOG](../../CHANGELOG.md); this file is current state only.
 
 The 2.x line so far: the Rust→Cyrius port (2.0.0), a toolchain and dependency
@@ -23,7 +23,8 @@ derived codecs their own, and closes the two issues badal's bridge study filed. 
 every target the same bits, which kiran asked for
 ([ADR-0017](../adr/0017-the-same-bits-on-every-target.md)), and 2.9.2 gives every constructor a
 form that takes an Allocator, so that a synth's memory comes back beside running threads, for
-kiran as well ([ADR-0018](../adr/0018-constructors-take-an-allocator.md)). The derived
+kiran as well ([ADR-0018](../adr/0018-constructors-take-an-allocator.md)). 2.9.3 gives up the
+name `rng_seed`, which is tyche's, for `rng_reseed`. The derived
 codecs under a struct's own name are the exception to the first, see
 [`threat-model.md`](threat-model.md#failure-modes).
 

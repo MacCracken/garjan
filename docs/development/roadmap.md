@@ -93,7 +93,7 @@ buffer form saves is a few ns against 45 to 700 ns per sample.
 
 ## Shipped
 
-2.0.0 through 2.9.2: the port, three audits and their repairs, hot-path optimization,
+2.0.0 through 2.9.3: the port, three audits and their repairs, hot-path optimization,
 parity completion, boundary validation, serde live-state parity, the fuzz harness, the
 moves to cyrius 6.7.18, at 2.7.0 the last Rust module (soorat's visualization data,
 ungated), the items that waited on dhvani's pins, the newest naad, hisab and goonj, and the
@@ -105,6 +105,7 @@ allocates nothing while it plays, codecs of garjan's own for the ten small types
 only derived ones, `vec_with_capacity` in place of writing a vec's header, and the two
 issues badal's bridge study filed (a NaN rain rate, and a thunder that ignored the
 temperature its flash was measured at). 2.9.1 gave every target the same bits, and
-2.9.2 every constructor a form that takes an Allocator.
+2.9.2 every constructor a form that takes an Allocator. 2.9.3 renamed `rng_seed`, which is
+tyche's name as well, to `rng_reseed`.
 All 2.x maturity criteria are met, the last at 2.6.2, when dhvani's environment suite was
 run against the bundle. Per-release detail is in the [CHANGELOG](../../CHANGELOG.md).

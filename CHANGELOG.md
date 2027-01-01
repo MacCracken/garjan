@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.3] - 2027-01-01 - A name that was tyche's
+
+`rng_seed` is `rng_reseed` now. tyche, which has the random numbers of the stack, has a function of
+the old name, and a program with both did not compile. No sample changes, and no pin moves: cyrius
+6.7.24, naad 2.3.6, hisab 3.6.0 and goonj 2.4.0.
+
+### Breaking
+
+- **`rng_seed(self, seed)` is `rng_reseed(self, seed)`** (`src/rng.cyr`,
+  [issue](docs/development/issues/archived/2027-01-01-rng-seed-is-also-tyches-name.md)). It does what
+  it did: it begins a generator anew that is there already, as `rng_new(seed)` would.
+  **Migration:** rename the call. kiran has one, in `src/sound_made.cyr`; dhvani has none. In a
+  program that has tyche as well, a call that is forgotten is a compile error, because tyche's
+  `rng_seed` takes one argument.
+
+  tyche's four names are frozen since its 1.0.0, and eight repositories build on them, so garjan's
+  was the one to move. There is no alias, which would keep the clash.
+
+### Verified
+
+- The 42 lines of `scripts/audio-hash.cyr` are the same as 2.9.2's.
+- 39 suites, 4,244 assertions on x86_64, and `rng`, `modal`, `impact` and `portable_bits` on aarch64
+  under qemu. `cyrius fuzz` passes.
+- garjan and tyche 1.2.4 in one program, each with the right numbers, on both.
+
 ## [2.9.2] - 2026-12-31 - Synths in the memory of the caller
 
 Every constructor takes an `Allocator`, so a synth's memory can come back, also in a program that
